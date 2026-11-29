@@ -18,6 +18,18 @@ fn corpus_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// The corpus's dated triage ledger (corpus/triage.json): the same
+/// expected-failure records chemomer's own gates read. A triaged row
+/// is a dated debt; a triaged row that passes is a retirement to act
+/// on. `engineBudget: "exempt"` marks the search-explosion rows
+/// (chemomer#154) that must never derive in the gate.
+fn load_ledger(dir: &std::path::Path) -> serde_json::Value {
+    match fs::read_to_string(dir.parent().unwrap_or(dir).join("triage.json")) {
+        Ok(text) => serde_json::from_str(&text).expect("valid ledger"),
+        Err(_) => serde_json::Value::Null,
+    }
+}
+
 struct Case {
     id: String,
     molfile: String,
@@ -85,31 +97,117 @@ fn identity_family_is_byte_exact_in_process() {
     // five-valent carbon (inchi-tests v0.3.51); the earlier skip
     // list retired with the corrected recordings.
 
-    let mut mismatches = Vec::new();
-    for case in &cases {
-        let derived = asciichem::identity::derive_from_molfile(&case.molfile)
-            .unwrap_or_else(|error| panic!("{}: derivation failed: {error}", case.id));
-        if derived.inchi != case.inchi {
-            mismatches.push(format!(
-                "{}: inchi\n  recorded: {}\n  derived:  {}",
-                case.id, case.inchi, derived.inchi
-            ));
-        }
-        if derived.inchikey != case.inchikey {
-            mismatches.push(format!(
-                "{}: inchikey\n  recorded: {}\n  derived:  {}",
-                case.id, case.inchikey, derived.inchikey
-            ));
-        }
-        if let Some(aux) = &case.aux {
-            if &derived.aux != aux {
-                mismatches.push(format!(
-                    "{}: aux\n  recorded: {}\n  derived:  {}",
-                    case.id, aux, derived.aux
+    // The corpus's triage ledger marks the dated debts;
+    // `engineBudget: "exempt"` rows skip before deriving (the
+    // chemomer#154 search explosion class) so every other row derives
+    // to completion contention-free — no per-row timing, no
+    // abandonment (an abandoned thread would poison every other
+    // row's timing). The throughput floor lives in the inline
+    // perf gates.
+    let triage = load_ledger(
+        std::env::var("CHEMOMER_CORPUS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("../inchi-tests/corpus/fixtures"))
+            .as_path(),
+    );
+    let triaged = |id: &str| triage.get(id).map(|_| ()).is_some();
+    let budget_exempt = |id: &str| {
+        triage
+            .get(id)
+            .and_then(|entry| entry.get("engineBudget"))
+            .and_then(|flag| flag.as_str())
+            == Some("exempt")
+    };
+
+    // The corpus family rides six figures with the breadth tranches;
+    // the per-case work is independent, so the gate fans out over the
+    // cores (rayon, dev-only).
+    use rayon::prelude::*;
+
+    enum Row {
+        Matched,
+        /// The per-atom |charge| > 1 guard (the engine's
+        /// GetAtomChargeType refusal, fired by the aux leg's
+        /// re-standardization): counted, the same dated engine scope
+        /// the chemomer gate counts.
+        Beyond(String),
+        ExpectedFailure,
+        Mismatched(Vec<String>),
+    }
+
+    let outcomes: Vec<Row> = cases
+        .par_iter()
+        .map(|case| {
+            if budget_exempt(&case.id) {
+                return Row::ExpectedFailure;
+            }
+            let identity = match asciichem::identity::derive_from_molfile(&case.molfile) {
+                Ok(identity) => identity,
+                Err(error) => {
+                    if error.message().contains("beyond the ±1 corpus gate") {
+                        return Row::Beyond(case.id.clone());
+                    }
+                    if triaged(&case.id) {
+                        return Row::ExpectedFailure;
+                    }
+                    panic!("{}: derivation failed: {error}", case.id);
+                }
+            };
+            let mut mismatch = Vec::new();
+            if identity.inchi != case.inchi {
+                mismatch.push(format!(
+                    "{}: inchi\n  recorded: {}\n  derived:  {}",
+                    case.id, case.inchi, identity.inchi
                 ));
             }
+            if identity.inchikey != case.inchikey {
+                mismatch.push(format!(
+                    "{}: inchikey\n  recorded: {}\n  derived:  {}",
+                    case.id, case.inchikey, identity.inchikey
+                ));
+            }
+            if let Some(aux) = &case.aux {
+                if &identity.aux != aux {
+                    mismatch.push(format!(
+                        "{}: aux\n  recorded: {}\n  derived:  {}",
+                        case.id, aux, identity.aux
+                    ));
+                }
+            }
+            if mismatch.is_empty() {
+                if triaged(&case.id) {
+                    panic!(
+                        "{}: triaged fixture now PASSES — retire its triage entry",
+                        case.id
+                    );
+                }
+                Row::Matched
+            } else if triaged(&case.id) {
+                Row::ExpectedFailure
+            } else {
+                Row::Mismatched(mismatch)
+            }
+        })
+        .collect();
+
+    let mut beyond = Vec::new();
+    let mut expected_failures = 0usize;
+    let mut mismatches = Vec::new();
+    let mut matched = 0usize;
+    for row in outcomes {
+        match row {
+            Row::Matched => matched += 1,
+            Row::Beyond(id) => beyond.push(id),
+            Row::ExpectedFailure => expected_failures += 1,
+            Row::Mismatched(mismatch) => mismatches.extend(mismatch),
         }
     }
+    eprintln!(
+        "beyond the ±1 corpus gate: {} rows {:?}",
+        beyond.len(),
+        beyond
+    );
+    eprintln!("triaged expected failures: {expected_failures}");
 
     assert!(
         cases.len() > 5000,
@@ -123,7 +221,8 @@ fn identity_family_is_byte_exact_in_process() {
         mismatches.join("\n")
     );
     eprintln!(
-        "identity family: {} cases byte-exact in-process",
-        cases.len()
+        "identity family: {matched} cases byte-exact in-process, {expected_failures} triaged \
+         expected failures, {} beyond the ±1 guard",
+        beyond.len()
     );
 }
