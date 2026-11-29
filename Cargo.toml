@@ -38,6 +38,9 @@ sha2 = "0.10"
 
 [dev-dependencies]
 criterion = "0.5"
+# The identity gate fans the corpus family over cores (the breadth
+# tranches take the family past six figures).
+rayon = "1.10"
 
 [[bench]]
 name = "parse"
