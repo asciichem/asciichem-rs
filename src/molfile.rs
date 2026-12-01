@@ -54,6 +54,210 @@ fn bond_type(kind: &str) -> Option<i64> {
 /// — the chemomer lift's invariant, so `C/C=C/C` draws trans and
 /// `C/C=C\C` cis regardless of which end the axis runs from. The
 /// oracle reads the corpus-exact /b signs off these drawings.
+/// The stereo construction's positions (the chemomer synthesis's
+/// oracle-anchored convention, chemomer#159): the string-order axis,
+/// then each marked centre's heavy ligands in a trigonal triangle
+/// (90°/210°/330° in bond order). A ligand another centre's triangle
+/// placed — or a marked centre itself (ring-adjacent centres bond
+/// each other) — is never moved; that centre's wedge code
+/// compensates the deviation instead.
+fn synthesize_stereo_positions(
+    atoms: &[Atom],
+    edges: &[Edge],
+    base_atoms: usize,
+) -> Vec<(f64, f64)> {
+    let scale = 60.0;
+    let mut positions: Vec<(f64, f64)> = (0..atoms.len())
+        .map(|index| (index as f64 * scale, 0.0))
+        .collect();
+    let chiral: Vec<usize> = (0..base_atoms)
+        .filter(|&index| matches!(atoms[index].chirality.as_deref(), Some("TH1" | "TH2")))
+        .collect();
+    let angles = [90.0f64, 210.0, 330.0];
+    let mut placed = std::collections::BTreeSet::new();
+    for &center in &chiral {
+        let neighbors: Vec<usize> = edges
+            .iter()
+            .filter_map(|edge| {
+                if edge.from == center {
+                    Some(edge.to)
+                } else if edge.to == center {
+                    Some(edge.from)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if neighbors.len() < 2 {
+            continue;
+        }
+        for (slot, &neighbor) in neighbors.iter().take(3).enumerate() {
+            if chiral.contains(&neighbor) || placed.contains(&neighbor) {
+                continue;
+            }
+            let radians = angles[slot].to_radians();
+            positions[neighbor] =
+                (positions[center].0 + scale * radians.cos(), scale * radians.sin());
+            placed.insert(neighbor);
+        }
+    }
+    positions
+}
+
+/// The construction's wedge claims: one per chiral atom on its first
+/// bond to a LATER atom, oriented centre-first, TH1 up / TH2 down —
+/// flipped when the drawn triangle deviates from the canonical one
+/// (both deviation evaluations read the same provisional code, so
+/// the difference is purely geometric).
+fn construction_wedges(
+    atoms: &[Atom],
+    edges: &mut [Edge],
+    positions: &[(f64, f64)],
+    base_atoms: usize,
+) -> HashMap<usize, (usize, usize, i64)> {
+    let mut wedges = HashMap::new();
+    let chiral: Vec<usize> = (0..base_atoms)
+        .filter(|&index| matches!(atoms[index].chirality.as_deref(), Some("TH1" | "TH2")))
+        .collect();
+    for &center in &chiral {
+        let neighbors: Vec<usize> = edges
+            .iter()
+            .filter_map(|edge| {
+                if edge.from == center {
+                    Some(edge.to)
+                } else if edge.to == center {
+                    Some(edge.from)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        // The drawable-tetrahedron rule (the laid contract): a centre
+        // whose ligand set cannot complete a tetrahedron is not
+        // drawable — the laid path declines rather than wedging
+        // against a drawing it cannot reason about.
+        let stated_h = matches!(atoms[center].hydrogens, Some(count) if count > 0);
+        let mut distinct = neighbors.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.len() != neighbors.len()
+            || neighbors.len() + usize::from(stated_h) != 4
+        {
+            continue;
+        }
+        let bonds: Vec<(usize, usize)> = edges
+            .iter()
+            .enumerate()
+            .filter_map(|(index, edge)| {
+                if edge.from == center {
+                    Some((index, edge.to))
+                } else if edge.to == center {
+                    Some((index, edge.from))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let Some((wedge_index, _)) = bonds.iter().copied().find(|&(_, neighbor)| neighbor > center)
+        else {
+            continue;
+        };
+        // The wedge bond reads centre-first (the perception reads the
+        // code's first atom as the centre) — before the parity
+        // evaluations, which assume it.
+        if edges[wedge_index].from != center {
+            let other = edges[wedge_index].from;
+            edges[wedge_index].from = center;
+            edges[wedge_index].to = other;
+        }
+        let scale = 60.0;
+        let angles = [90.0f64, 210.0, 330.0];
+        let mut scratch = positions.to_vec();
+        let cx = positions[center].0;
+        for (slot, &neighbor) in neighbors.iter().take(3).enumerate() {
+            let radians = angles[slot].to_radians();
+            scratch[neighbor] = (cx + scale * radians.cos(), scale * radians.sin());
+        }
+        let canonical = construction_atom_parity(&scratch, edges, wedge_index, &neighbors, 1);
+        let actual = construction_atom_parity(positions, edges, wedge_index, &neighbors, 1);
+        let fitted: i64 = if atoms[center].chirality.as_deref() == Some("TH1") {
+            1
+        } else {
+            6
+        };
+        let stereo = if canonical.zip(actual).is_some_and(|(a, b)| a != b) {
+            if fitted == 1 {
+                6
+            } else {
+                1
+            }
+        } else {
+            fitted
+        };
+        wedges.insert(wedge_index, (center, edges[wedge_index].to, stereo));
+    }
+    wedges
+}
+
+/// The 3D parity lift (the chemomer canonical/stereo atom_parity): the
+/// heavy ligands lift to normalized 3D — the wedge bond's target
+/// carries z = ± its drawn length — the implicit hydrogen closes the
+/// tetrahedron at −(sum), and the bit is the triple product's sign
+/// (negative = odd), inverted once because the H was appended last.
+/// None for degenerate geometry.
+fn construction_atom_parity(
+    positions: &[(f64, f64)],
+    edges: &[Edge],
+    wedge_index: usize,
+    ligands: &[usize],
+    code: u32,
+) -> Option<u32> {
+    let wedge = &edges[wedge_index];
+    let (cx, cy) = positions[wedge.from];
+    let sign = if code == 1 { -1.0 } else { 1.0 };
+    let mut coord = [[0.0f64; 3]; 3];
+    for (slot, &atom) in ligands.iter().take(3).enumerate() {
+        let (x, y) = positions[atom];
+        let (dx, dy) = (x - cx, y - cy);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-9 {
+            return None;
+        }
+        let z = if atom == wedge.to { sign * len } else { 0.0 };
+        coord[slot] = [dx / len, dy / len, z / len];
+    }
+    let hydrogen = [
+        -(coord[0][0] + coord[1][0] + coord[2][0]),
+        -(coord[0][1] + coord[1][1] + coord[2][1]),
+        -(coord[0][2] + coord[1][2] + coord[2][2]),
+    ];
+    let v1 = [
+        coord[1][0] - coord[0][0],
+        coord[1][1] - coord[0][1],
+        coord[1][2] - coord[0][2],
+    ];
+    let v2 = [
+        coord[2][0] - coord[0][0],
+        coord[2][1] - coord[0][1],
+        coord[2][2] - coord[0][2],
+    ];
+    let v3 = [
+        hydrogen[0] - coord[0][0],
+        hydrogen[1] - coord[0][1],
+        hydrogen[2] - coord[0][2],
+    ];
+    let cross = [
+        v1[1] * v2[2] - v1[2] * v2[1],
+        v1[2] * v2[0] - v1[0] * v2[2],
+        v1[0] * v2[1] - v1[1] * v2[0],
+    ];
+    let triple = cross[0] * v3[0] + cross[1] * v3[1] + cross[2] * v3[2];
+    if triple.abs() < 1e-12 {
+        return None;
+    }
+    Some(u32::from(triple < 0.0) ^ 1)
+}
+
 fn lay_out_ez(edges: &[Edge], coords: &mut [(f64, f64)]) {
     for edge in edges.iter().filter(|edge| edge.direction.is_some()) {
         let direction = edge.direction.as_deref().unwrap_or_default();
@@ -611,6 +815,37 @@ fn write_molfile_with(molecule: &Molecule, name: &str, layout: bool) -> Result<S
             .iter()
             .all(|atom| atom.x2.is_some() && atom.y2.is_some());
 
+    // The stereo construction (chemomer#159's writer-class fix): a
+    // chiral drawing in layout mode claims its wedges through the
+    // construction — the fitted hands (TH1 up, TH2 down) over the
+    // drawn geometry, flipped when the drawn triangle deviates from
+    // the canonical one (the deviation evaluation is geometry-exact,
+    // so authored drawings claim correctly too — the fitted-target
+    // approximation the mirrored variant carried mis-handed the
+    // anchored tranche). A pure-laid drawing also REPLACES its
+    // coordinates with the chemomer synthesis's oracle-anchored
+    // geometry (the string-order axis, each marked centre's heavy
+    // ligands in a trigonal triangle) — the flat wedge rule on an
+    // arbitrary layout drew the enantiomer on the whole
+    // PubChem-anchored stereo tranche. The coordinates emit verbatim
+    // (already in the molfile convention — no y flip), which is what
+    // keeps write∘parse∘write a byte fixed point: the re-parsed
+    // drawing re-claims through the same construction over the same
+    // geometry.
+    let chiral = atoms[..base_atoms]
+        .iter()
+        .any(|atom| matches!(atom.chirality.as_deref(), Some("TH1" | "TH2")));
+    let construction = layout && layout_aligned && chiral;
+    let construction_positions = if construction && pure_laid {
+        let positions = synthesize_stereo_positions(&atoms, &edges, base_atoms);
+        coords[..base_atoms].copy_from_slice(&positions[..base_atoms]);
+        Some(positions)
+    } else if construction {
+        Some(coords.clone())
+    } else {
+        None
+    };
+
     let mut out = String::new();
     out.push_str(name);
     out.push('\n');
@@ -633,7 +868,7 @@ fn write_molfile_with(molecule: &Molecule, name: &str, layout: bool) -> Result<S
         // coordinates verbatim (the re-emission contract, and the
         // claims already ran through the mirrored variant). The flip
         // is laid-mode only, and -0.0 normalizes to 0.
-        let y = if pure_laid {
+        let y = if pure_laid && construction_positions.is_none() {
             let flipped = -y;
             if flipped == 0.0 {
                 0.0
@@ -672,7 +907,9 @@ fn write_molfile_with(molecule: &Molecule, name: &str, layout: bool) -> Result<S
     // reason against, and the unlaid path is the Ruby identity seam's
     // corpus-gated contract.
     let mut wedges: HashMap<usize, (usize, usize, i64)> = HashMap::new();
-    if pure_laid || all_authored {
+    if let Some(positions) = construction_positions {
+        wedges = construction_wedges(&atoms, &mut edges, &positions, base_atoms);
+    } else if pure_laid || all_authored {
         let graph_view = layout::LayoutGraph {
             atoms: atoms[..base_atoms].to_vec(),
             bonds: edges[..base_edges]
