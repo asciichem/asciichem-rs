@@ -44,16 +44,6 @@ fn bond_type(kind: &str) -> Option<i64> {
     }
 }
 
-/// Directional bonds draw the E/Z layer: a direction rides a single
-/// bond adjacent to a double bond, and the substituent's SIDE of that
-/// double bond is the drawn information. The layout's arbitrary
-/// placement carries no side semantics (the layered layout draws
-/// chains collinear), so each directional substituent is placed
-/// perpendicular to the double-bond axis, anchored at its bond
-/// partner, with the side read against the STRING-ORDERED axis (a→b)
-/// — the chemomer lift's invariant, so `C/C=C/C` draws trans and
-/// `C/C=C\C` cis regardless of which end the axis runs from. The
-/// oracle reads the corpus-exact /b signs off these drawings.
 /// The stereo construction's positions (the chemomer synthesis's
 /// oracle-anchored convention, chemomer#159): the string-order axis,
 /// then each marked centre's heavy ligands in a trigonal triangle
@@ -261,6 +251,16 @@ fn construction_atom_parity(
     Some(u32::from(triple < 0.0) ^ 1)
 }
 
+/// Directional bonds draw the E/Z layer: a direction rides a single
+/// bond adjacent to a double bond, and the substituent's SIDE of that
+/// double bond is the drawn information. The layout's arbitrary
+/// placement carries no side semantics (the layered layout draws
+/// chains collinear), so each directional substituent is placed
+/// perpendicular to the double-bond axis, anchored at its bond
+/// partner, with the side read against the STRING-ORDERED axis (a→b)
+/// — the chemomer lift's invariant, so `C/C=C/C` draws trans and
+/// `C/C=C\C` cis regardless of which end the axis runs from. The
+/// oracle reads the corpus-exact /b signs off these drawings.
 fn lay_out_ez(edges: &[Edge], coords: &mut [(f64, f64)]) {
     for edge in edges.iter().filter(|edge| edge.direction.is_some()) {
         let direction = edge.direction.as_deref().unwrap_or_default();
