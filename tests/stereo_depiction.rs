@@ -7,7 +7,6 @@
 //! chemomer's phase-2 polarity: mark 1 → dash, mark 2 → up). Runs
 //! unconditionally — the engine is a built-in dependency here.
 
-use asciichem::layout;
 use asciichem::model::{self, Node};
 use asciichem::svg;
 
@@ -19,51 +18,14 @@ fn molecule_from_smiles(smiles: &str) -> model::Molecule {
     }
 }
 
-// The drawing, spelled as the V2000 molfile the engine reads: real
-// drawn coordinates (molfile y rises, the SVG y falls — mirrored),
-// parity field 0 (the wedge codes carry the stereo, exactly as the
-// oracle reads 2D input), one wedge/hash code per synthesized bond
-// oriented centre → neighbour.
+// The drawing, spelled as the V2000 molfile the engine reads: the
+// writer's own bytes — the stereo construction (chemomer#159's
+// writer-class fix) is the synthesized drawing this gate exists to
+// catch. If the construction polarity were flipped, the engine would
+// derive the OTHER enantiomer and this gate goes red.
 fn drawn_molfile(smiles: &str) -> String {
     let molecule = molecule_from_smiles(smiles);
-    let (graph, positions) = layout::layout_molecule(&molecule);
-    let wedges = svg::synthesize_stereo_wedges(&graph, &positions);
-
-    let mut out = String::new();
-    out.push_str("drawn\n  AsciiChem\n\n");
-    out.push_str(&format!(
-        "{:>3}{:>3}  0  0  0  0  0  0  0  0999 V2000\n",
-        graph.atoms.len(),
-        graph.bonds.len()
-    ));
-    for (index, atom) in graph.atoms.iter().enumerate() {
-        let position = positions[index];
-        let hcount = atom.hydrogens.map_or(0, |count| count + 1);
-        out.push_str(&format!(
-            "{:>10.4}{:>10.4}{:>10.4} {:<3} 0  0{:>3}{:>3}  0  0  0  0  0  0  0  0\n",
-            position.x, -position.y, 0.0, atom.element, 0, hcount
-        ));
-    }
-    for (bond_index, bond) in graph.bonds.iter().enumerate() {
-        let (from, to, stereo) = match wedges.get(&bond_index) {
-            Some(wedge) => (wedge.center, wedge.neighbor, if wedge.hash { 6 } else { 1 }),
-            None => (bond.from, bond.to, 0),
-        };
-        let bond_type = match bond.bond.kind.as_str() {
-            "double" => 2,
-            "triple" => 3,
-            _ => 1,
-        };
-        out.push_str(&format!(
-            "{:>3}{:>3}{:>3}{:>3}  0  0  0  0  0  0  0\n",
-            from + 1,
-            to + 1,
-            bond_type,
-            stereo
-        ));
-    }
-    out.push_str("M  END\n");
-    out
+    asciichem::molfile::write_molfile(&molecule, "").expect("writes")
 }
 
 const SEEDS: &[&str] = &[
