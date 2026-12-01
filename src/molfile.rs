@@ -96,8 +96,10 @@ fn synthesize_stereo_positions(
                 continue;
             }
             let radians = angles[slot].to_radians();
-            positions[neighbor] =
-                (positions[center].0 + scale * radians.cos(), scale * radians.sin());
+            positions[neighbor] = (
+                positions[center].0 + scale * radians.cos(),
+                scale * radians.sin(),
+            );
             placed.insert(neighbor);
         }
     }
@@ -140,9 +142,7 @@ fn construction_wedges(
         let mut distinct = neighbors.clone();
         distinct.sort_unstable();
         distinct.dedup();
-        if distinct.len() != neighbors.len()
-            || neighbors.len() + usize::from(stated_h) != 4
-        {
+        if distinct.len() != neighbors.len() || neighbors.len() + usize::from(stated_h) != 4 {
             continue;
         }
         let bonds: Vec<(usize, usize)> = edges
@@ -158,7 +158,10 @@ fn construction_wedges(
                 }
             })
             .collect();
-        let Some((wedge_index, _)) = bonds.iter().copied().find(|&(_, neighbor)| neighbor > center)
+        let Some((wedge_index, _)) = bonds
+            .iter()
+            .copied()
+            .find(|&(_, neighbor)| neighbor > center)
         else {
             continue;
         };
