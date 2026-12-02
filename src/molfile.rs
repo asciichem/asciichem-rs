@@ -112,7 +112,11 @@ fn order_delta_for(atom: &Atom, neighbors: &[usize]) -> u32 {
         positions.push(position);
     }
     if positions.len() != neighbors.len()
-        || positions.iter().collect::<std::collections::BTreeSet<_>>().len() != neighbors.len()
+        || positions
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != neighbors.len()
     {
         return 0;
     }

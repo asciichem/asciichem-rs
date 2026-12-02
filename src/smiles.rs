@@ -142,7 +142,11 @@ impl<'a> SmilesParser<'a> {
         // (Atom::ligand_order) and the stereo writers fold the
         // reordering parity against the bond order from it.
         for (index, order) in &self.ligand_orders {
-            if self.atoms.get(*index).is_some_and(|atom| atom.chirality.is_some()) {
+            if self
+                .atoms
+                .get(*index)
+                .is_some_and(|atom| atom.chirality.is_some())
+            {
                 self.atoms[*index].ligand_order = Some(order.clone());
             }
         }
