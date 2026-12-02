@@ -806,6 +806,10 @@ pub fn node_from_wire(wire: &WireNode) -> Result<Node> {
             x_fract: None,
             y_fract: None,
             z_fract: None,
+            // The ligand order is parse-side convention state, not
+            // wire state — the decoded atom keeps the identity
+            // convention.
+            ligand_order: None,
         }),
         WireNode::Bond(bond) => Node::Bond(model::Bond {
             kind: bond.kind.clone(),
@@ -874,6 +878,7 @@ pub fn node_from_wire(wire: &WireNode) -> Result<Node> {
                     x_fract: None,
                     y_fract: None,
                     z_fract: None,
+                    ligand_order: None,
                 })
                 .collect(),
         }),

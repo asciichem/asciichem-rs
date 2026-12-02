@@ -248,6 +248,9 @@ fn build_atom(value: &Value) -> Result<Node> {
         x_fract: fract_float(hash.get("x_fract")),
         y_fract: fract_float(hash.get("y_fract")),
         z_fract: fract_float(hash.get("z_fract")),
+        // The text grammar's chirality speaks the model's own creation
+        // order — no semantic ligand order (the identity convention).
+        ligand_order: None,
     }))
 }
 

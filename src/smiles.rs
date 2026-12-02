@@ -42,6 +42,17 @@ struct SmilesParser<'a> {
     pending_direction: Option<String>,
     pending_shape: Option<&'static str>,
     edge_directions: HashMap<(usize, usize), String>,
+    /// Each atom's heavy ligands in SMILES semantic order (previous
+    /// atom, ring digits in order, branches in order, continuation).
+    /// The @/@@ marks are defined over this order; the bond order
+    /// differs from it whenever a ring bond closes late (at the
+    /// closing atom's token), which flips the realized hand
+    /// (chemomer#159's row-22 class). Ring openings record the slot
+    /// they opened at; the closure inserts the partner there.
+    ligand_orders: HashMap<usize, Vec<usize>>,
+    /// The ring-open slots awaiting their partners: (opening atom,
+    /// the slot index in the opening atom's ligand order) by digit.
+    pending_ring_slots: HashMap<String, (usize, usize)>,
 }
 
 impl<'a> SmilesParser<'a> {
@@ -58,6 +69,8 @@ impl<'a> SmilesParser<'a> {
             pending_direction: None,
             pending_shape: None,
             edge_directions: HashMap::new(),
+            ligand_orders: HashMap::new(),
+            pending_ring_slots: HashMap::new(),
         }
     }
 
@@ -87,6 +100,8 @@ impl<'a> SmilesParser<'a> {
         self.pending_kind = None;
         self.pending_direction = None;
         self.pending_shape = None;
+        self.ligand_orders = HashMap::new();
+        self.pending_ring_slots = HashMap::new();
 
         self.chain()?;
 
@@ -119,6 +134,16 @@ impl<'a> SmilesParser<'a> {
                         shape: Some(shape),
                     });
                 }
+            }
+        }
+        // The chirality marks are defined over the SMILES semantic
+        // ligand order; the model's bond list cannot carry a
+        // per-centre order, so marked centres carry it explicitly
+        // (Atom::ligand_order) and the stereo writers fold the
+        // reordering parity against the bond order from it.
+        for (index, order) in &self.ligand_orders {
+            if self.atoms.get(*index).is_some_and(|atom| atom.chirality.is_some()) {
+                self.atoms[*index].ligand_order = Some(order.clone());
             }
         }
         let atoms = std::mem::take(&mut self.atoms);
@@ -202,8 +227,19 @@ impl<'a> SmilesParser<'a> {
                 }
             }
             self.add_edge(opener, parent, kind, Some("ring"));
+            // The closing digit sits in its own token (append); the
+            // opening digit sat in the opener's — insert the partner
+            // at the recorded slot.
+            self.ligand_orders.entry(parent).or_default().push(opener);
+            if let Some((open_atom, slot)) = self.pending_ring_slots.remove(&digit) {
+                let order = self.ligand_orders.entry(open_atom).or_default();
+                let slot = slot.min(order.len());
+                order.insert(slot, parent);
+            }
         } else {
-            self.open_rings.insert(digit, parent);
+            self.open_rings.insert(digit.clone(), parent);
+            let slot = self.ligand_orders.entry(parent).or_default().len();
+            self.pending_ring_slots.insert(digit, (parent, slot));
         }
         Ok(())
     }
@@ -224,6 +260,11 @@ impl<'a> SmilesParser<'a> {
                 self.edge_directions
                     .insert((parent.min(index), parent.max(index)), direction.clone());
             }
+            // The semantic ligand order: the previous atom is the new
+            // atom's first ligand; the new atom attaches to the
+            // previous atom's list at the token position.
+            self.ligand_orders.entry(index).or_default().push(parent);
+            self.ligand_orders.entry(parent).or_default().push(index);
         }
         self.parent = Some(index);
         self.pending_kind = None;
@@ -780,7 +821,25 @@ impl DeterministicWriter {
         if stated_h {
             reference.push(Item::H);
         }
-        reference.extend(self.model_neighbours[index].iter().map(|n| Item::N(*n)));
+        // The reference order is the chirality marks' own:
+        // Atom::ligand_order (the SMILES semantic order) when the
+        // parser recorded it, the model's creation order otherwise.
+        match &self.atoms[index].ligand_order {
+            Some(semantic) => {
+                reference.extend(semantic.iter().map(|n| Item::N(*n)));
+                // Any neighbours the semantic order omits (defensive:
+                // the parser records every heavy ligand) keep their
+                // creation-order slots after it.
+                for neighbour in &self.model_neighbours[index] {
+                    if !semantic.contains(neighbour) {
+                        reference.push(Item::N(*neighbour));
+                    }
+                }
+            }
+            None => {
+                reference.extend(self.model_neighbours[index].iter().map(|n| Item::N(*n)));
+            }
+        }
         let mut written: Vec<Item> = Vec::new();
         if stated_h {
             written.push(Item::H);

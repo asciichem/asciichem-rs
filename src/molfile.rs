@@ -96,6 +96,37 @@ fn synthesize_stereo_positions(
     positions
 }
 
+/// The permutation parity between the centre's semantic ligand order
+/// (Atom::ligand_order) and the bond order the construction realizes;
+/// 0 when the model carries no semantic order (every non-SMILES path
+/// — the identity convention) or the two orders agree.
+fn order_delta_for(atom: &Atom, neighbors: &[usize]) -> u32 {
+    let Some(semantic) = &atom.ligand_order else {
+        return 0;
+    };
+    let mut positions: Vec<usize> = Vec::new();
+    for ligand in neighbors {
+        let Some(position) = semantic.iter().position(|candidate| candidate == ligand) else {
+            return 0;
+        };
+        positions.push(position);
+    }
+    if positions.len() != neighbors.len()
+        || positions.iter().collect::<std::collections::BTreeSet<_>>().len() != neighbors.len()
+    {
+        return 0;
+    }
+    let mut inversions = 0usize;
+    for i in 0..positions.len() {
+        for later in (i + 1)..positions.len() {
+            if positions[i] > positions[later] {
+                inversions += 1;
+            }
+        }
+    }
+    (inversions % 2) as u32
+}
+
 /// The construction's wedge claims: one per chiral atom on its first
 /// bond to a LATER atom, oriented centre-first, TH1 up / TH2 down —
 /// flipped when the drawn triangle deviates from the canonical one
@@ -173,12 +204,22 @@ fn construction_wedges(
         }
         let canonical = construction_atom_parity(&scratch, edges, wedge_index, &neighbors, 1);
         let actual = construction_atom_parity(positions, edges, wedge_index, &neighbors, 1);
+        // The marks are defined over the SMILES semantic ligand order
+        // (Atom::ligand_order, set by the SMILES parser at marked
+        // centres); the recipe's slots and the perception's
+        // composition run in bond order. The reordering's parity
+        // flips the hand the mark asks for exactly when a ring bond
+        // closed late — fold it into the code with the geometric
+        // deviation (the chemomer#159 ring-closure class).
+        let deviates = canonical.zip(actual).is_some_and(|(a, b)| a != b);
+        let order_delta = order_delta_for(&atoms[center], &neighbors);
+        let flip = deviates ^ (order_delta == 1);
         let fitted: i64 = if atoms[center].chirality.as_deref() == Some("TH1") {
             1
         } else {
             6
         };
-        let stereo = if canonical.zip(actual).is_some_and(|(a, b)| a != b) {
+        let stereo = if flip {
             if fitted == 1 {
                 6
             } else {
