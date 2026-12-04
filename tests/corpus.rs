@@ -1874,11 +1874,14 @@ fn depiction_svg_contract() {
     );
 }
 
-// The molfile-write family gates the laid writer's bytes: every row's
+// The molfile-write family gates the laid writer two ways: every row's
 // golden embeds the reference writer's output (the geometry-aware
 // claims semantic — the identity batteries prove the drawn hand pairs
-// with the wedge code), re-emitted byte-exactly here. The enantiomer
-// pairs are the identity-facing acceptance (asciichem-rs#86).
+// with the wedge code), re-emitted byte-exactly here; and the row's
+// `inchi` is the recorded truth of the molecule those bytes describe
+// (asciichem-tests#56), derived here from this writer's OWN output
+// through the engine — a flipped hand fails the row whether or not
+// its bytes still match a golden.
 #[test]
 fn molfile_write_contract() {
     let Some(cases) = load_keyed_cases("writtenMolfile") else {
@@ -1903,6 +1906,10 @@ fn molfile_write_contract() {
             .get("writtenMolfile")
             .and_then(|value| value.as_str())
             .expect("write-golden bytes");
+        let truth = case
+            .get("inchi")
+            .and_then(|value| value.as_str())
+            .expect("write-golden truth: the corpus records it on every row");
         let nodes = match asciichem::smiles::parse_smiles(smiles) {
             Ok(nodes) => nodes,
             Err(error) => {
@@ -1919,12 +1926,22 @@ fn molfile_write_contract() {
         };
         checked += 1;
         match asciichem::molfile::write_molfile(&molecule, "") {
-            Ok(written) if written == golden => {}
             Ok(written) => {
-                failures.push(format!(
-                    "{id}: the written molfile diverges from the golden"
-                ));
-                let _ = written;
+                if written != golden {
+                    failures.push(format!(
+                        "{id}: the written molfile diverges from the golden"
+                    ));
+                }
+                match asciichem::identity::derive_from_molfile(&written) {
+                    Ok(identity) if identity.inchi == truth => {}
+                    Ok(identity) => failures.push(format!(
+                        "{id}: the written molfile describes another molecule\n  truth:   {truth}\n  derived: {}",
+                        identity.inchi
+                    )),
+                    Err(error) => {
+                        failures.push(format!("{id}: identity derive failed: {error}"));
+                    }
+                }
             }
             Err(error) => failures.push(format!("{id}: write failed: {error}")),
         }
