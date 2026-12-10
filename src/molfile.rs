@@ -198,30 +198,49 @@ fn construction_wedges(
             edges[wedge_index].from = center;
             edges[wedge_index].to = other;
         }
-        let scale = 60.0;
-        let angles = [90.0f64, 210.0, 330.0];
-        let mut scratch = positions.to_vec();
-        let cx = positions[center].0;
-        for (slot, &neighbor) in neighbors.iter().take(3).enumerate() {
-            let radians = angles[slot].to_radians();
-            scratch[neighbor] = (cx + scale * radians.cos(), scale * radians.sin());
-        }
-        let canonical = construction_atom_parity(&scratch, edges, wedge_index, &neighbors, 1);
-        let actual = construction_atom_parity(positions, edges, wedge_index, &neighbors, 1);
-        // The marks are defined over the SMILES semantic ligand order
-        // (Atom::ligand_order, set by the SMILES parser at marked
-        // centres); the recipe's slots and the perception's
-        // composition run in bond order. The reordering's parity
-        // flips the hand the mark asks for exactly when a ring bond
-        // closed late — fold it into the code with the geometric
-        // deviation (the chemomer#159 ring-closure class).
-        let deviates = canonical.zip(actual).is_some_and(|(a, b)| a != b);
-        let order_delta = order_delta_for(&atoms[center], &neighbors);
-        let flip = deviates ^ (order_delta == 1);
         let fitted: i64 = if atoms[center].chirality.as_deref() == Some("TH1") {
             1
         } else {
             6
+        };
+        let flip = if stated_h {
+            let scale = 60.0;
+            let angles = [90.0f64, 210.0, 330.0];
+            let mut scratch = positions.to_vec();
+            let cx = positions[center].0;
+            for (slot, &neighbor) in neighbors.iter().take(3).enumerate() {
+                let radians = angles[slot].to_radians();
+                scratch[neighbor] = (cx + scale * radians.cos(), scale * radians.sin());
+            }
+            let canonical = construction_atom_parity(&scratch, edges, wedge_index, &neighbors, 1);
+            let actual = construction_atom_parity(positions, edges, wedge_index, &neighbors, 1);
+            // The marks are defined over the SMILES semantic ligand order
+            // (Atom::ligand_order, set by the SMILES parser at marked
+            // centres); the recipe's slots and the perception's
+            // composition run in bond order. The reordering's parity
+            // flips the hand the mark asks for exactly when a ring bond
+            // closed late — fold it into the code with the geometric
+            // deviation (the chemomer#159 ring-closure class).
+            let deviates = canonical.zip(actual).is_some_and(|(a, b)| a != b);
+            let order_delta = order_delta_for(&atoms[center], &neighbors);
+            deviates ^ (order_delta == 1)
+        } else {
+            // Four heavy ligands: the tetrahedron closes on the FOURTH
+            // REAL LIGAND, not on a phantom hydrogen — the H-closing
+            // lift describes a different tetrahedron and never detects
+            // the hand this class draws (the bromochlorofluoromethane
+            // golden class). The realized bit is the reference-ordered
+            // triple product over the drawn coordinates; the SMILES
+            // mark demands TH1 ⇔ positive.
+            let required_positive = fitted == 1;
+            let realized = construction_four_ligand_parity(
+                positions,
+                &edges[wedge_index],
+                fitted,
+                &atoms[center],
+                &neighbors,
+            );
+            realized.is_some_and(|realized_positive| realized_positive != required_positive)
         };
         let stereo = if flip {
             if fitted == 1 {
@@ -294,6 +313,63 @@ fn construction_atom_parity(
         return None;
     }
     Some(u32::from(triple < 0.0) ^ 1)
+}
+
+/// The four-heavy-ligand lift: the reference-ordered triple product
+/// over the drawn coordinates. The wedge target lifts by the drawn
+/// code's sign (1 = −z, 6 = +z, the construction's own convention);
+/// the other three stay in-plane. `true` when the realized bit is
+/// positive — TH1's requirement over the SMILES reference order
+/// (Atom::ligand_order, bond order as the fallback). None for
+/// degenerate geometry or an order that misses the drawn ligands.
+fn construction_four_ligand_parity(
+    positions: &[(f64, f64)],
+    wedge: &Edge,
+    code: i64,
+    atom: &Atom,
+    neighbors: &[usize],
+) -> Option<bool> {
+    let order: Vec<usize> = atom
+        .ligand_order
+        .clone()
+        .unwrap_or_else(|| neighbors.to_vec());
+    if order.len() != 4 || order.iter().any(|index| !neighbors.contains(index)) {
+        return None;
+    }
+    let (cx, cy) = positions[wedge.from];
+    let mut coords = [[0.0f64; 3]; 4];
+    for (slot, &atom_index) in order.iter().enumerate() {
+        let (x, y) = positions[atom_index];
+        let (dx, dy) = (x - cx, y - cy);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-9 {
+            return None;
+        }
+        let z = if atom_index == wedge.to {
+            if code == 1 {
+                -len
+            } else {
+                len
+            }
+        } else {
+            0.0
+        };
+        coords[slot] = [dx / len, dy / len, z / len];
+    }
+    let sub = |a: &[f64; 3], b: &[f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let v1 = sub(&coords[1], &coords[0]);
+    let v2 = sub(&coords[2], &coords[0]);
+    let v3 = sub(&coords[3], &coords[0]);
+    let cross = [
+        v1[1] * v2[2] - v1[2] * v2[1],
+        v1[2] * v2[0] - v1[0] * v2[2],
+        v1[0] * v2[1] - v1[1] * v2[0],
+    ];
+    let triple = cross[0] * v3[0] + cross[1] * v3[1] + cross[2] * v3[2];
+    if triple.abs() < 1e-12 {
+        return None;
+    }
+    Some(triple > 0.0)
 }
 
 /// Directional bonds draw the E/Z layer: a direction rides a single
