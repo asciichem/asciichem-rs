@@ -191,11 +191,19 @@ impl Latex {
                     }
                 ),
             }),
-            Node::EmbeddedMath(_) => Err(crate::ParseError {
-                message: "not yet supported in the Rust core: embedded math rendering \
-                     (Plurimath pipeline)"
-                    .into(),
-            }),
+            Node::EmbeddedMath(source) => match crate::math_plurimath::latex_for_source(source) {
+                // The reference renders `$#{formula.to_latex}$`
+                // (Plurimath LaTeX, braced subscripts).
+                Some(Ok(latex)) => Ok(format!("${latex}$")),
+                Some(Err(message)) => Err(crate::ParseError {
+                    message: format!("embedded math rendering: {message}"),
+                }),
+                None => Err(crate::ParseError {
+                    message: "not yet supported in the Rust core: embedded math rendering \
+                         (Plurimath pipeline)"
+                        .into(),
+                }),
+            },
             Node::Text(content) => Ok(content.clone()),
         }
     }
@@ -376,10 +384,19 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "math"))]
     #[test]
     fn embedded_math_stays_unsupported() {
         let error =
             render_formula(&crate::parse_nodes("`x^2`").expect("parses")).expect_err("unsupported");
         assert!(error.message.contains("Plurimath"));
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn embedded_math_renders_through_the_engine() {
+        let out =
+            render_formula(&crate::parse_nodes("`K_c = 1`").expect("parses")).expect("renders");
+        assert_eq!(out, "\\ce{$K_{c} = 1$}");
     }
 }

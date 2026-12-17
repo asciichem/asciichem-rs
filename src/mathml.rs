@@ -28,10 +28,8 @@ pub fn render(input: &str) -> Result<String, crate::ParseError> {
 /// renderer serves every input grammar.
 pub fn render_formula(nodes: &[Node]) -> Result<String, crate::ParseError> {
     let mut math = Element::new("math");
-    math.attrs.push((
-        "xmlns".to_string(),
-        "http://www.w3.org/1998/Math/MathML".to_string(),
-    ));
+    math.attrs
+        .push(("xmlns".to_string(), MATHML_NS.to_string()));
     let mut mrow = Element::new("mrow");
     for node in nodes {
         mrow.children
@@ -181,11 +179,106 @@ fn render_node(node: &Node) -> Render<Node_> {
                 .into(),
             ))
         }
-        Node::EmbeddedMath(_) => Err(crate::build::BuildError::Unsupported(
-            "embedded math rendering (Plurimath pipeline)".into(),
-        )),
+        Node::EmbeddedMath(source) => embedded_math(source),
         Node::Text(content) => Ok(Node_::Element(Element::text("mtext", content))),
     }
+}
+
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
+
+/// Embedded math: the reference embeds Plurimath-rendered MathML,
+/// parsed into its mml DOM and re-serialized — each top-level child
+/// of the engine's `<math>` grafted into the formula's mrow with the
+/// namespace re-declared. With the `math` feature the same graft runs
+/// here (the engine's MathML parses through leptris — every byte of
+/// XML parsing rides the leptris engine); without it the construct
+/// reports unsupported (the documented math-less posture).
+fn embedded_math(source: &str) -> Render<Node_> {
+    let engine_mml = match crate::math_plurimath::mathml_for_source(source) {
+        Some(Ok(mml)) => mml,
+        Some(Err(message)) => {
+            return Err(crate::build::BuildError::Unsupported(format!(
+                "embedded math rendering: {message}"
+            )))
+        }
+        None => {
+            return Err(crate::build::BuildError::Unsupported(
+                "embedded math rendering (Plurimath pipeline)".into(),
+            ))
+        }
+    };
+    graft_mathml(&engine_mml).map(Node_::Element)
+}
+
+/// The engine's MathML grafts the way the reference does: each
+/// top-level child of the engine's `<math>` re-serializes into the
+/// formula's mrow with the namespace re-declared on it. Conversion is
+/// strict — a mixed-content element reports rather than rendering
+/// wrong bytes.
+fn graft_mathml(engine_mml: &str) -> Render<Element> {
+    let doc = leptris::Document::parse(engine_mml.as_bytes()).map_err(|error| {
+        crate::build::BuildError::Unsupported(format!("embedded math MathML: {error}"))
+    })?;
+    let root = doc.root().ok_or_else(|| {
+        crate::build::BuildError::Unsupported("embedded math MathML: no root element".into())
+    })?;
+    let mut mrow = Element::new("mrow");
+    for child in root.children() {
+        mrow.children
+            .push(Node_::Element(convert_element(&child, true)?));
+    }
+    Ok(mrow)
+}
+
+fn convert_element(node: &leptris::Element<'_>, top_level: bool) -> Render<Element> {
+    let mut element = Element::new(node.name());
+    if top_level {
+        element
+            .attrs
+            .push(("xmlns".to_string(), MATHML_NS.to_string()));
+    }
+    for (name, value) in node.attributes() {
+        if name == "xmlns" {
+            continue;
+        }
+        element.attrs.push((name.to_string(), value.to_string()));
+    }
+    let children: Vec<leptris::Element<'_>> = node.children().collect();
+    if children.is_empty() {
+        if let Some(text) = node.text() {
+            if !text.is_empty() {
+                element.children.push(Node_::Text(text.to_string()));
+            }
+        }
+        return Ok(element);
+    }
+    // leptris' safe API reports the subtree-concatenated text; an
+    // element's own non-whitespace text (mixed content) is exactly a
+    // text that is not the concatenation of its children's texts.
+    let all: String = node
+        .text()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let nested: String = children
+        .iter()
+        .filter_map(|child| child.text())
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if all != nested {
+        return Err(crate::build::BuildError::Unsupported(format!(
+            "mixed-content MathML element <{}> cannot be grafted",
+            node.name()
+        )));
+    }
+    for child in &children {
+        element
+            .children
+            .push(Node_::Element(convert_element(child, false)?));
+    }
+    Ok(element)
 }
 
 fn render_molecule(mol: &crate::model::Molecule) -> Render<Element> {

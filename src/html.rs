@@ -174,11 +174,18 @@ fn render_node(node: &Node) -> Result<String, crate::ParseError> {
                 }
             ),
         }),
-        Node::EmbeddedMath(_) => Err(crate::ParseError {
-            message: "not yet supported in the Rust core: embedded math rendering \
-                      (Plurimath pipeline)"
-                .into(),
-        }),
+        Node::EmbeddedMath(source) => match crate::math_plurimath::mathml_for_source(source) {
+            // The reference embeds the Plurimath MathML verbatim here.
+            Some(Ok(mml)) => Ok(mml),
+            Some(Err(message)) => Err(crate::ParseError {
+                message: format!("embedded math rendering: {message}"),
+            }),
+            None => Err(crate::ParseError {
+                message: "not yet supported in the Rust core: embedded math rendering \
+                          (Plurimath pipeline)"
+                    .into(),
+            }),
+        },
         Node::Text(content) => Ok(escape(content)),
     }
 }
@@ -303,10 +310,20 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "math"))]
     #[test]
     fn embedded_math_stays_unsupported() {
         let error =
             render_formula(&crate::parse_nodes("`x^2`").expect("parses")).expect_err("unsupported");
         assert!(error.message.contains("Plurimath"));
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn embedded_math_renders_through_the_engine() {
+        let out =
+            render_formula(&crate::parse_nodes("`K_c = 1`").expect("parses")).expect("renders");
+        assert!(out.contains("displaystyle=\"true\""), "{out}");
+        assert!(out.contains("<msub>"), "{out}");
     }
 }

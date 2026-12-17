@@ -68,6 +68,7 @@ pub mod kekule;
 pub mod latex;
 pub mod layout;
 pub mod linter;
+pub mod math_plurimath;
 pub mod mathml;
 pub mod mechanism_graph;
 pub mod model;

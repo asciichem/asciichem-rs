@@ -42,6 +42,22 @@ fn mathml_golden_contract() {
                 .get("input")
                 .and_then(|value| value.as_str())
                 .unwrap_or("");
+            // referenceRender rows embed the reference's math-engine
+            // output (Plurimath). The math-less posture skips them by
+            // contract (corpus schema: "the skip is the documented
+            // degradation, not a silent drop"); with the `math` feature
+            // the engine renders embedded math byte-identically and the
+            // rows go live — the same two-posture shape as the TS and
+            // Python packages.
+            if case
+                .get("referenceRender")
+                .and_then(|value| value.as_bool())
+                == Some(true)
+                && !cfg!(feature = "math")
+            {
+                skipped.push(format!("{id}: reference-render row (math feature off)"));
+                continue;
+            }
             match asciichem::mathml::render(input) {
                 Ok(output) if output == golden => pass += 1,
                 Ok(output) => mismatches.push(format!(

@@ -50,6 +50,16 @@ and serialization performed by the linked
 [leptris](https://github.com/leptris/leptris) engine. Deeply nested
 input runs on a dedicated large-stack thread.
 
+Embedded math (`` `K_c = 1` ``) renders through the optional `math`
+cargo feature — the Plurimath family's Rust facade
+(`plurimath-facade`), the same engine the Python and TypeScript
+packages wrap. With the feature on, the math renderers embed the
+engine's MathML byte-identically with the reference (MathML grafted
+through leptris, HTML verbatim, LaTeX braced subscripts) and the
+corpus's `referenceRender` rows go live (the `plurimath-posture` CI
+job runs them); the default build keeps the math-less posture, where
+embedded math reports unsupported and the rows skip.
+
 The semantic model subset (atoms, bonds, groups, molecules with
 annotations, reactions with conditions, cascades, quoted text,
 embedded math, mechanisms) mirrors the reference implementation's
@@ -87,6 +97,12 @@ Mapped onto the ecosystem's formal levels — see
 
 ```sh
 cargo test
+```
+
+The embedded-math posture is the optional `math` feature:
+
+```sh
+cargo test --features math
 ```
 
 The CML round-trip links [libleptris](https://github.com/leptris/leptris)

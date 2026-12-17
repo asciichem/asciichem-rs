@@ -51,13 +51,17 @@ fn render_golden_contract() {
                     continue;
                 };
                 // referenceRender rows embed the reference's math-engine
-                // output (Plurimath); embedded math degrades here by
+                // output (Plurimath). The math-less posture skips them by
                 // contract (corpus schema: "the skip is the documented
-                // degradation, not a silent drop").
+                // degradation, not a silent drop"); with the `math`
+                // feature the engine renders embedded math byte-identically
+                // and the rows go live — the same two-posture shape as the
+                // TS and Python packages.
                 if case
                     .get("referenceRender")
                     .and_then(|value| value.as_bool())
                     == Some(true)
+                    && !cfg!(feature = "math")
                 {
                     skipped.push(format!("{id}: {field} reference-render row"));
                     continue;
