@@ -8,21 +8,18 @@ repository = "https://github.com/asciichem/asciichem-rs"
 
 [dependencies]
 chemomer = "1.1.18"
-leptris = "1.6.19"
-parsanol = "1.5"
-# serde/serde_json floors sit at plurimath-facade's exact pins
-# (1.0.219 / 1.0.140): the optional math extra pins them exactly and
-# serde 1.x resolves to one version graph-wide.
-serde = { version = "1.0.219", features = ["derive"] }
+leptris = "1.10.0"
+parsanol = "1.8.14"
+serde = { version = "1.0.230", features = ["derive"] }
 # preserve_order: the lint command's JSON payload spells its keys in
 # the reference's order (severity, message, node) — struct
 # serialization is declaration-ordered either way; this is for the
 # json! maps the CLI builds.
-serde_json = { version = "1.0.140", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 # The CLI's argument parsing (TODO.v2/17 slice 8; clap 4 — the vetted
 # default, maintainer veto point). Default features off: colors off
 # keeps stdout/stderr byte-stable for the contract goldens.
-clap = { version = "4", default-features = false, features = [
+clap = { version = "4.6.10", default-features = false, features = [
     "std",
     "derive",
     "help",
@@ -33,15 +30,15 @@ clap = { version = "4", default-features = false, features = [
 # The resolver's HTTP transport (TODO.v2/17 slice 5; the maintainer-vetted
 # dependency — the core engines' zero-dependency policy does not extend to
 # network I/O, that is the resolver's job). TLS rides rustls, ureq's default.
-ureq = "2.12"
+ureq = "2.12.1"
 # Cache keys: sha256 over source:convention:value, the Ruby cache's
 # Digest::SHA256 (pure Rust, no transport baggage).
-sha2 = "0.10"
+sha2 = "0.10.9"
 # Embedded math (the Plurimath family's Rust facade — the same engine
 # the Python and TypeScript packages wrap). OPTIONAL: the `math`
 # feature turns it on; the default posture stays math-less (embedded
 # math reports unsupported; the corpus's referenceRender rows skip).
-plurimath-facade = { version = "0.1.0", optional = true }
+plurimath-facade = { version = "0.1.1", optional = true }
 
 [features]
 # The math posture: embedded math renders through the plurimath
@@ -51,10 +48,10 @@ math = ["dep:plurimath-facade"]
 
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.5.1"
 # The identity gate fans the corpus family over cores (the breadth
 # tranches take the family past six figures).
-rayon = "1.10"
+rayon = "1.12.0"
 
 [[bench]]
 name = "parse"
