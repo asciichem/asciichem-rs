@@ -94,6 +94,12 @@ jobs:
       - run: cargo test --release --test identity_corpus
         env:
           CHEMOMER_CORPUS: ${{ github.workspace }}/.inchi-tests/corpus/fixtures
+      # The shipped binary: built and driven the way a user runs it.
+      - name: Smoke the asciichem binary
+        run: |
+          cargo build --bin asciichem
+          ./target/debug/asciichem version
+          test "$(./target/debug/asciichem convert -i 'H_2O' -t text)" = "H_2O"
 
   # The math posture: the `test` job above runs the math-less posture
   # (embedded math reports unsupported; the corpus's referenceRender
