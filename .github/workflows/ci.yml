@@ -104,7 +104,7 @@ jobs:
   # The math posture: the `test` job above runs the math-less posture
   # (embedded math reports unsupported; the corpus's referenceRender
   # rows skip - the documented degradation, not a silent drop). This
-  # job builds with the `math` cargo feature (the plurimath-facade
+  # job builds with the `math` cargo feature (the plurimath crate
   # engine): embedded math renders byte-identically with the reference
   # and the referenceRender rows go live (MathML, HTML, LaTeX).
   plurimath-posture:

@@ -1,7 +1,8 @@
 //! The plurimath math engine — the OPTIONAL math extra for
-//! asciichem-rs. The `plurimath-facade` crate (the Plurimath family's
-//! Rust facade, the same engine the Python and TypeScript packages
-//! wrap) renders AsciiMath to MathML and LaTeX; embedded math
+//! asciichem-rs. The `plurimath` crate (the Plurimath family's Rust
+//! engine, the same engine the Python and TypeScript packages
+//! wrap; its `facade` feature is the parse/writer surface) renders
+//! AsciiMath to MathML and LaTeX; embedded math
 //! (`K_c = 1` between backticks) renders through it byte-identically
 //! with the reference. AsciiMath is never reimplemented here.
 //!
@@ -34,11 +35,11 @@ pub fn mathml_for_source(source: &str) -> Option<Result<String, String>> {
     }
     #[cfg(feature = "math")]
     {
-        let model = match plurimath_facade::parse(source, "asciimath") {
+        let model = match plurimath::parse(source, "asciimath") {
             Ok(model) => model,
             Err(error) => return Some(Err(error_message(&error))),
         };
-        Some(plurimath_facade::writer::write(
+        Some(plurimath::writer::write(
             &model,
             "mathml",
             &serde_json::json!({ "displayStyle": true }),
@@ -56,11 +57,11 @@ pub fn latex_for_source(source: &str) -> Option<Result<String, String>> {
     }
     #[cfg(feature = "math")]
     {
-        let model = match plurimath_facade::parse(source, "asciimath") {
+        let model = match plurimath::parse(source, "asciimath") {
             Ok(model) => model,
             Err(error) => return Some(Err(error_message(&error))),
         };
-        Some(plurimath_facade::writer::write(
+        Some(plurimath::writer::write(
             &model,
             "latex",
             &serde_json::json!({}),
