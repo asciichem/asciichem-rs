@@ -34,17 +34,18 @@ ureq = "2.12.1"
 # Cache keys: sha256 over source:convention:value, the Ruby cache's
 # Digest::SHA256 (pure Rust, no transport baggage).
 sha2 = "0.10.9"
-# Embedded math (the Plurimath family's Rust facade — the same engine
-# the Python and TypeScript packages wrap). OPTIONAL: the `math`
-# feature turns it on; the default posture stays math-less (embedded
-# math reports unsupported; the corpus's referenceRender rows skip).
-plurimath-facade = { version = "0.1.1", optional = true }
+# Embedded math (the Plurimath family's Rust crate — the same engine
+# the Python and TypeScript packages wrap; its `facade` feature is the
+# parse/writer surface). OPTIONAL: the `math` feature turns it on; the
+# default posture stays math-less (embedded math reports unsupported;
+# the corpus's referenceRender rows skip).
+plurimath = { version = "0.1.2", optional = true, default-features = false, features = ["facade"] }
 
 [features]
 # The math posture: embedded math renders through the plurimath
-# facade (the referenceRender rows go live in CI's plurimath-posture
+# crate (the referenceRender rows go live in CI's plurimath-posture
 # job).
-math = ["dep:plurimath-facade"]
+math = ["dep:plurimath"]
 
 
 [dev-dependencies]

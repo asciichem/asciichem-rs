@@ -51,8 +51,8 @@ and serialization performed by the linked
 input runs on a dedicated large-stack thread.
 
 Embedded math (`` `K_c = 1` ``) renders through the optional `math`
-cargo feature — the Plurimath family's Rust facade
-(`plurimath-facade`), the same engine the Python and TypeScript
+cargo feature — the Plurimath family's Rust engine (the `plurimath`
+crate), the same engine the Python and TypeScript
 packages wrap. With the feature on, the math renderers embed the
 engine's MathML byte-identically with the reference (MathML grafted
 through leptris, HTML verbatim, LaTeX braced subscripts) and the
