@@ -1,0 +1,67 @@
+name: Nightly readiness
+
+on:
+  schedule:
+    - cron: "31 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The leptris engine the crate links — the same pin the CI suite uses.
+  LEPTRIS_REF: v1.9.418
+
+jobs:
+  # Fresh dependency resolution on the Rust channels (#114): the RELEASED
+  # crate, installed with `cargo install` from crates.io with whatever
+  # dependency versions resolve today, driven through the user path. A
+  # dependency that ships broken turns this red the day it ships, without
+  # waiting for the next PR. nightly is the canary: informational.
+  readiness:
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.toolchain == 'nightly' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [stable, nightly]
+    steps:
+      - name: Install utf8proc (libleptris dependency)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libutf8proc-dev
+      - name: Checkout the leptris engine (pinned)
+        uses: actions/checkout@v7
+        with:
+          repository: leptris/leptris
+          ref: ${{ env.LEPTRIS_REF }}
+          path: .leptris-engine
+      - name: Build libleptris (shared)
+        run: |
+          cmake -B .leptris-engine/build-shared -S .leptris-engine \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLEPTRIS_BUILD_SHARED=ON -DLEPTRIS_BUILD_STATIC=OFF \
+            -DBUILD_TESTING=OFF -DLEPTRIS_BUILD_CLI=OFF \
+            -DLEPTRIS_BUILD_BENCHMARKS=OFF \
+            -DLEPTRIS_ENABLE_UTF8PROC=ON
+          cmake --build .leptris-engine/build-shared --config Release -j
+          LIB=$(find .leptris-engine/build-shared -type f -o -type l 2>/dev/null \
+            | grep -iE '(lib)?leptris\.(dylib|so)$' | head -1)
+          if [ -z "$LIB" ]; then
+            echo "ERROR: libleptris shared library not found"
+            exit 1
+          fi
+          LIBDIR=$(cd "$(dirname "$LIB")" && pwd)
+          echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "Built: $LIB"
+      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
+      - name: Install the released crate
+        run: |
+          cargo install asciichem --root "$RUNNER_TEMP/install"
+          cargo install --list
+      - name: Smoke the installed binary
+        run: |
+          "$RUNNER_TEMP/install/bin/asciichem" version
+          test "$("$RUNNER_TEMP/install/bin/asciichem" convert -i 'H_2O' -t text)" = "H_2O"
+          echo "nightly readiness smoke passed on $(rustc --version)"

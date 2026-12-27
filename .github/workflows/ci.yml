@@ -23,8 +23,18 @@ env:
   LEPTRIS_REF: v1.9.418
 
 jobs:
+  # nightly is the canary leg (#114): informational (continue-on-error),
+  # so the next Rust's breakages — lints, language changes, a
+  # dependency's MSRV move — surface before they reach stable. The
+  # fmt/clippy gates stay stable-only: their nightly versions differ by
+  # design.
   test:
     runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.toolchain == 'nightly' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [stable, nightly]
     steps:
       - uses: actions/checkout@v7
       - name: Clone conformance corpus (asciichem-tests)
@@ -80,11 +90,13 @@ jobs:
           echo "Built: $LIB"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
         with:
           components: clippy, rustfmt
       - run: cargo fmt --check
+        if: matrix.toolchain == 'stable'
       - run: cargo clippy --all-targets -- -D warnings
+        if: matrix.toolchain == 'stable'
       - run: cargo test
       # The identity oracle gate runs the FULL recorded family
       # (identity*.json, every case byte-exact through the in-process
@@ -100,6 +112,55 @@ jobs:
           cargo build --bin asciichem
           ./target/debug/asciichem version
           test "$(./target/debug/asciichem convert -i 'H_2O' -t text)" = "H_2O"
+
+  # The published-crate smoke (#114): the RELEASED crate, installed with
+  # `cargo install asciichem` from crates.io — the user path, with
+  # whatever dependency versions resolve that day — after the same
+  # pinned libleptris bootstrap the suite uses (the crate links the
+  # shared engine). A dependency that ships broken turns this red the
+  # day it ships. Nothing here is built from the checkout's source.
+  published-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install utf8proc (libleptris dependency)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libutf8proc-dev
+      - name: Checkout the leptris engine (pinned)
+        uses: actions/checkout@v7
+        with:
+          repository: leptris/leptris
+          ref: ${{ env.LEPTRIS_REF }}
+          path: .leptris-engine
+      - name: Build libleptris (shared)
+        run: |
+          cmake -B .leptris-engine/build-shared -S .leptris-engine \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLEPTRIS_BUILD_SHARED=ON -DLEPTRIS_BUILD_STATIC=OFF \
+            -DBUILD_TESTING=OFF -DLEPTRIS_BUILD_CLI=OFF \
+            -DLEPTRIS_BUILD_BENCHMARKS=OFF \
+            -DLEPTRIS_ENABLE_UTF8PROC=ON
+          cmake --build .leptris-engine/build-shared --config Release -j
+          LIB=$(find .leptris-engine/build-shared -type f -o -type l 2>/dev/null \
+            | grep -iE '(lib)?leptris\.(dylib|so)$' | head -1)
+          if [ -z "$LIB" ]; then
+            echo "ERROR: libleptris shared library not found"
+            exit 1
+          fi
+          LIBDIR=$(cd "$(dirname "$LIB")" && pwd)
+          echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "Built: $LIB"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install the published crate
+        run: |
+          cargo install asciichem --root "$RUNNER_TEMP/install"
+          cargo install --list
+      - name: Smoke the installed binary
+        run: |
+          "$RUNNER_TEMP/install/bin/asciichem" version
+          test "$("$RUNNER_TEMP/install/bin/asciichem" convert -i 'H_2O' -t text)" = "H_2O"
+          echo "published-crate smoke passed"
 
   # The math posture: the `test` job above runs the math-less posture
   # (embedded math reports unsupported; the corpus's referenceRender
