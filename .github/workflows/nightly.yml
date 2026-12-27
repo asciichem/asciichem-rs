@@ -55,7 +55,11 @@ jobs:
           echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
+      # `uses:` takes no expressions: one conditional step per channel.
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.toolchain == 'stable'
+      - uses: dtolnay/rust-toolchain@nightly
+        if: matrix.toolchain == 'nightly'
       - name: Install the released crate
         run: |
           cargo install asciichem --root "$RUNNER_TEMP/install"

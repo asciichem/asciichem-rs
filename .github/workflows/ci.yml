@@ -90,9 +90,13 @@ jobs:
           echo "Built: $LIB"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@${{ matrix.toolchain }}
+      # `uses:` takes no expressions: one conditional step per channel.
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.toolchain == 'stable'
         with:
           components: clippy, rustfmt
+      - uses: dtolnay/rust-toolchain@nightly
+        if: matrix.toolchain == 'nightly'
       - run: cargo fmt --check
         if: matrix.toolchain == 'stable'
       - run: cargo clippy --all-targets -- -D warnings
