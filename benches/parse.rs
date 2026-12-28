@@ -3,7 +3,9 @@
 //! gem's benchmarks/RESULTS.md (TS peggy ~32 µs/input, PY rd ~672 µs,
 //! Ruby parslet ~2,960 µs — all per parse input, 10-input batches).
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use std::hint::black_box;
+
+use criterion::{criterion_group, criterion_main, Criterion};
 
 /// The shared cross-runtime workload (identical to the TS bench and
 /// the Ruby benchmarks/README.md contract).
