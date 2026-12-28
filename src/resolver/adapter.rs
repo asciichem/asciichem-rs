@@ -33,39 +33,44 @@ pub struct NetFetch {
 
 impl Default for NetFetch {
     fn default() -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(10))
-            .redirects(3)
+        let config = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_per_read(Some(Duration::from_secs(10)))
+            .max_redirects(3)
             .build();
-        NetFetch { agent }
+        NetFetch {
+            agent: ureq::Agent::new_with_config(config),
+        }
     }
 }
 
 impl Fetch for NetFetch {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Option<String>, ResolverError> {
-        let mut request = self.agent.get(url).set("User-Agent", "asciichem-resolver");
+        let mut request = self
+            .agent
+            .get(url)
+            .header("User-Agent", "asciichem-resolver");
         for (name, value) in headers {
-            request = request.set(name, value);
+            request = request.header(*name, *value);
         }
         match request.call() {
-            Ok(response) => response
-                .into_string()
+            Ok(mut response) => response
+                .body_mut()
+                .read_to_string()
                 .map(Some)
                 .map_err(|error| ResolverError::Source(error.to_string())),
-            Err(ureq::Error::Status(404, _)) => Ok(None),
-            Err(ureq::Error::Status(code, response)) => Err(ResolverError::Source(format!(
+            Err(ureq::Error::StatusCode(404)) => Ok(None),
+            Err(ureq::Error::StatusCode(code)) => Err(ResolverError::Source(format!(
                 "HTTP {code}: {}",
-                response.status_text()
+                ureq::http::StatusCode::from_u16(code)
+                    .ok()
+                    .and_then(|status| status.canonical_reason())
+                    .unwrap_or("unknown status")
             ))),
-            Err(ureq::Error::Transport(transport)) => {
-                let message = if transport.kind() == ureq::ErrorKind::TooManyRedirects {
-                    "too many redirects".to_string()
-                } else {
-                    transport.to_string()
-                };
-                Err(ResolverError::Source(message))
+            Err(ureq::Error::TooManyRedirects) => {
+                Err(ResolverError::Source("too many redirects".to_string()))
             }
+            Err(error) => Err(ResolverError::Source(error.to_string())),
         }
     }
 }

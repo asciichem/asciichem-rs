@@ -8,8 +8,8 @@ repository = "https://github.com/asciichem/asciichem-rs"
 
 [dependencies]
 chemomer = "1.1.18"
-leptris = "1.10.0"
-parsanol = "1.8.14"
+leptris = "1.10.21"
+parsanol = "1.8.28"
 serde = { version = "1.0.230", features = ["derive"] }
 # preserve_order: the lint command's JSON payload spells its keys in
 # the reference's order (severity, message, node) — struct
@@ -30,16 +30,16 @@ clap = { version = "4.6.10", default-features = false, features = [
 # The resolver's HTTP transport (TODO.v2/17 slice 5; the maintainer-vetted
 # dependency — the core engines' zero-dependency policy does not extend to
 # network I/O, that is the resolver's job). TLS rides rustls, ureq's default.
-ureq = "2.12.1"
+ureq = "3.6.1"
 # Cache keys: sha256 over source:convention:value, the Ruby cache's
 # Digest::SHA256 (pure Rust, no transport baggage).
-sha2 = "0.10.9"
+sha2 = "0.11"
 # Embedded math (the Plurimath family's Rust crate — the same engine
 # the Python and TypeScript packages wrap; its `facade` feature is the
 # parse/writer surface). OPTIONAL: the `math` feature turns it on; the
 # default posture stays math-less (embedded math reports unsupported;
 # the corpus's referenceRender rows skip).
-plurimath = { version = "0.1.2", optional = true, default-features = false, features = ["facade"] }
+plurimath = { version = "0.1.5", optional = true, default-features = false, features = ["facade"] }
 
 [features]
 # The math posture: embedded math renders through the plurimath
@@ -49,7 +49,7 @@ math = ["dep:plurimath"]
 
 
 [dev-dependencies]
-criterion = "0.5.1"
+criterion = "0.8.2"
 # The identity gate fans the corpus family over cores (the breadth
 # tranches take the family past six figures).
 rayon = "1.12.0"
