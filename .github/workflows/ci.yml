@@ -97,6 +97,10 @@ jobs:
           components: clippy, rustfmt
       - uses: dtolnay/rust-toolchain@nightly
         if: matrix.toolchain == 'nightly'
+      # Dependency build cache: the release identity-corpus leg compiles
+      # chemomer in release, which dominates the job. The key carries the
+      # rustc version, so the stable and nightly matrix legs key apart.
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
         if: matrix.toolchain == 'stable'
       - run: cargo clippy --all-targets -- -D warnings
@@ -156,6 +160,15 @@ jobs:
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
       - uses: dtolnay/rust-toolchain@stable
+      # This job never checks out the workspace (it installs the published
+      # crate), so there is no Cargo.lock to key on and no target
+      # directory; keep the cargo registry cache whole instead of pruning
+      # it against an empty package set.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-all-crates: true
+          cache-targets: false
+          cache-bin: false
       - name: Install the published crate
         run: |
           cargo install asciichem --root "$RUNNER_TEMP/install"
@@ -216,6 +229,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --features math -- -D warnings
       - run: cargo test --features math
