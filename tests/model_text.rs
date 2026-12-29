@@ -93,6 +93,9 @@ fn reactions_render_conditions_on_the_arrow() {
     round_trip("A ->[cat: Pd; reflux] B");
     round_trip("A <=>[400^o C][Pt] 2HI");
     round_trip("H_2 + I_2 <=>[400^o C][Pt] 2HI");
+    // Below-only keeps the empty above bracket (#128): a single
+    // [below] bracket parses as the above condition.
+    round_trip("A <=>[][only-below] B");
 }
 
 #[test]
