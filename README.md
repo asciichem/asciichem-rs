@@ -130,3 +130,25 @@ ranking is debug-bound:
 ```sh
 CHEMOMER_CORPUS=../inchi-tests/corpus/fixtures cargo test --release --test identity_corpus
 ```
+
+## Release integrity
+
+Each GitHub Release carries:
+
+- **SBOM (CycloneDX 1.5):** `asciichem-<version>.cdx.json` — the locked
+  dependency graph of the released crate (all features), and
+- **build-provenance attestation:** a SLSA v1 provenance statement over
+  the packaged `asciichem-<version>.crate` and the SBOM, signed through
+  GitHub's artifact attestations by the release workflow.
+
+Verify a downloaded artifact with the GitHub CLI:
+
+```sh
+gh attestation verify asciichem-<version>.crate \
+  --repo asciichem/asciichem-rs \
+  --signer-workflow asciichem/asciichem-rs/.github/workflows/release.yml
+```
+
+The attested `.crate` and SBOM are attached to the GitHub Release;
+crates.io receives the same tagged source through trusted publishing in
+the same workflow run (`.github/workflows/release.yml`).
