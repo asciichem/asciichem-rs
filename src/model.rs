@@ -338,6 +338,10 @@ impl Reaction {
         if let Some(conds) = &self.conditions {
             if let Some(above) = &conds.above {
                 out.push_str(&format!("[{above}]"));
+            } else if conds.below.is_some() {
+                // Below-only keeps the empty above bracket: a single
+                // [below] bracket parses as the above condition (#128).
+                out.push_str("[]");
             }
             if let Some(below) = &conds.below {
                 out.push_str(&format!("[{below}]"));
