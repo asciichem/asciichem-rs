@@ -42,8 +42,9 @@ fn measure(label: &str, budget: Duration, mut f: impl FnMut(&str)) {
     }
     let total = iterations * WORKLOAD.len() as u64;
     let per_input = elapsed.as_secs_f64() / total as f64;
+    let label = format!("{label}:");
     println!(
-        "{label:<12}{iterations:>6} batches of 10 in {:5.2} s → {:7.1} µs/input ({} inputs/s)",
+        "{label:<12}{iterations:>6} batches of 10 in {:5.2} s → {:7.1} µs/input ({:.0} inputs/s)",
         elapsed.as_secs_f64(),
         per_input * 1e6,
         1.0 / per_input
