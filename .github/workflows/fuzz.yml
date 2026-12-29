@@ -55,6 +55,13 @@ jobs:
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
       - uses: dtolnay/rust-toolchain@nightly
+      # cargo-fuzz builds the fuzz workspace in fuzz/target; cache the whole
+      # registry too (cargo-fuzz itself is installed with cargo install, and
+      # its binary lands in ~/.cargo/bin, which the cache keeps as well).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "fuzz -> target"
+          cache-all-crates: true
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
       - name: Fuzz parse

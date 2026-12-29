@@ -51,6 +51,9 @@ jobs:
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
       - uses: dtolnay/rust-toolchain@stable
+      # Dependency build cache for the release example; the reported
+      # numbers are the workload's own timings, not the build's wall time.
+      - uses: Swatinem/rust-cache@v2
       - name: Run the shared-workload benchmark
         run: |
           rustc --version
