@@ -1,0 +1,86 @@
+# Scheduled dependency-vulnerability scan (#122).
+#
+# cargo audit (RustSec) against the resolved Cargo.lock: weekly and on
+# demand. rustsec/audit-check records the outcome (an issue per new
+# advisory on scheduled runs, a check run on workflow_dispatch); the
+# summary step writes the report into the job summary and fails the job
+# on any known advisory.
+
+name: Security audit
+
+on:
+  schedule:
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # audit-check opens an issue per new advisory on scheduled runs.
+      issues: write
+      # ... and posts a check run on workflow_dispatch runs.
+      checks: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # Cargo.lock is not committed (library crate, gitignored): resolve
+      # the current dependency graph so both the action and the summary
+      # audit the lockfile.
+      - name: Generate Cargo.lock
+        run: cargo generate-lockfile
+      - name: RustSec audit check
+        uses: rustsec/audit-check@v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Audit summary and gate
+        if: always()
+        run: |
+          if ! command -v cargo-audit >/dev/null 2>&1; then
+            cargo install cargo-audit --locked
+          fi
+          json="$RUNNER_TEMP/cargo-audit.json"
+          set +e
+          cargo audit --json --file Cargo.lock > "$json"
+          status=$?
+          set -e
+          if ! jq -e . "$json" >/dev/null 2>&1; then
+            {
+              echo "### RustSec cargo audit"
+              echo
+              echo "cargo audit did not produce a JSON report (exit ${status})."
+              echo
+              echo '```'
+              tail -n 40 "$json" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "cargo audit failed without a JSON report (exit ${status})" >&2
+            exit 1
+          fi
+          found=$(jq -r '.vulnerabilities.found // false' "$json")
+          vulns=$(jq -r '.vulnerabilities.count // 0' "$json")
+          warnings=$(jq -r 'if (.warnings | type) == "array" then (.warnings | length) elif (.warnings | type) == "object" then ([.warnings[] | length] | add // 0) else 0 end' "$json")
+          deps=$(jq -r '.lockfile."dependency-count" // "?"' "$json")
+          advisories=$(jq -r '.database."advisory-count" // "?"' "$json")
+          {
+            echo "### RustSec cargo audit"
+            echo
+            echo "| Vulnerabilities | Warnings | Dependencies | Advisory DB |"
+            echo "|---|---|---|---|"
+            echo "| ${vulns} | ${warnings} | ${deps} | ${advisories} |"
+            if [ "$found" = "true" ]; then
+              echo
+              echo "#### Vulnerabilities"
+              echo
+              jq -r '.vulnerabilities.list[] | "- **\(.advisory.id)** \(.package.name) \(.package.version): \(.advisory.title)"' "$json"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$found" = "true" ] || [ "$status" -ne 0 ]; then
+            echo "cargo audit failed: ${vulns} vulnerabilities found (exit ${status})" >&2
+            exit 1
+          fi
+          echo "cargo audit passed: no known advisories"
