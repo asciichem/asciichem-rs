@@ -16,6 +16,14 @@
 # `id-token: write` and no registry token exchanges the job's OIDC
 # token against the registered publisher. release-plz's bookkeeping
 # uses the workflow's own GITHUB_TOKEN.
+#
+# Release integrity (#123): when release-plz creates a release, the
+# `release-integrity` job packages and verifies the crate, generates a
+# CycloneDX SBOM over the locked dependency graph, attests both with
+# `actions/attest-build-provenance` (SLSA v1 build provenance,
+# verifiable with `gh attestation verify`), attaches both to the GitHub
+# Release, and links them from the release notes. The publish path
+# itself (release-plz + crates.io trusted publishing) is unchanged.
 
 name: Release
 
@@ -40,6 +48,8 @@ jobs:
   release-plz:
     name: Release-plz
     runs-on: ubuntu-latest
+    outputs:
+      releases_created: ${{ steps.release-plz.outputs.releases_created }}
     env:
       # The leptris engine — the citation layer links it at build
       # time, and release-plz's publish verification builds the full
@@ -78,8 +88,157 @@ jobs:
           echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
 
       - name: Run release-plz
+        id: release-plz
         uses: MarcoIeni/release-plz-action@v0.5
         with:
           command: release
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
+  # Release integrity (#123): only runs when release-plz actually cut a
+  # release. Builds the packaged crate from the tagged source, describes
+  # its locked dependency graph as a CycloneDX SBOM, attests both with
+  # SLSA build provenance, and attaches/links them on the GitHub Release
+  # release-plz created. Does not touch the publish path.
+  release-integrity:
+    name: Release integrity (SBOM + provenance)
+    needs: release-plz
+    if: needs.release-plz.outputs.releases_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      # Attach the assets to the GitHub Release and update its notes.
+      contents: write
+      # Short-lived Sigstore signing certificate (OIDC).
+      id-token: write
+      # Store the build-provenance attestation on the repository.
+      attestations: write
+      # Storage record for the attested artifacts.
+      artifact-metadata: write
+    env:
+      # The same leptris pin and bootstrap the release-plz job builds.
+      LEPTRIS_REF: v1.9.418
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Read release version
+        id: release
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "asciichem") | .version')
+          if [ -z "$version" ] || [ "$version" = "null" ]; then
+            echo "ERROR: could not read the asciichem version from Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Release integrity for asciichem $version (tag v$version)"
+
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --locked --version 0.5.10
+
+      # Cargo.lock is not committed (library crate): resolve the graph
+      # the release is built from, then package and SBOM that graph.
+      - name: Generate Cargo.lock
+        run: cargo generate-lockfile
+
+      - name: Checkout the leptris engine
+        uses: actions/checkout@v7
+        with:
+          repository: leptris/leptris
+          ref: ${{ env.LEPTRIS_REF }}
+          path: .leptris-engine
+      - name: Build libleptris (shared)
+        run: |
+          cmake -B .leptris-engine/build-shared -S .leptris-engine \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLEPTRIS_BUILD_SHARED=ON -DLEPTRIS_BUILD_STATIC=OFF \
+            -DBUILD_TESTING=OFF -DLEPTRIS_BUILD_CLI=OFF \
+            -DLEPTRIS_BUILD_BENCHMARKS=OFF \
+            -DLEPTRIS_ENABLE_UTF8PROC=OFF
+          cmake --build .leptris-engine/build-shared --config Release -j4
+          LIB=$(find .leptris-engine/build-shared -name 'libleptris.so' | head -1)
+          if [ -z "$LIB" ]; then
+            echo "ERROR: libleptris shared library not found"
+            exit 1
+          fi
+          LIBDIR=$(cd "$(dirname "$LIB")" && pwd)
+          echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
+
+      # The release artifact: the crate packaged (and build-verified)
+      # from the tagged source the release-plz job published.
+      - name: Package the crate
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          cargo package --locked
+          test -f "target/package/asciichem-${VERSION}.crate"
+
+      # CycloneDX SBOM over the locked dependency graph (all features,
+      # so the optional math/plurimath dependency is described too).
+      # cargo-cyclonedx writes `asciichem.cdx.json` next to Cargo.toml;
+      # it is renamed to the release asset name under dist/.
+      - name: Generate CycloneDX SBOM
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --all-features
+          mkdir -p dist
+          mv asciichem.cdx.json "dist/asciichem-${VERSION}.cdx.json"
+          jq -e --arg version "$VERSION" \
+            '.bomFormat == "CycloneDX" and .metadata.component.version == $version' \
+            "dist/asciichem-${VERSION}.cdx.json" > /dev/null
+
+      - name: Attest release artifacts
+        id: attest
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          subject-path: |
+            target/package/asciichem-${{ steps.release.outputs.version }}.crate
+            dist/asciichem-${{ steps.release.outputs.version }}.cdx.json
+
+      - name: Attach SBOM and crate to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "target/package/asciichem-${VERSION}.crate" \
+            "dist/asciichem-${VERSION}.cdx.json"
+
+      - name: Link the SBOM and attestation in the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ steps.release.outputs.tag }}
+          ATTESTATION_URL: ${{ steps.attest.outputs.attestation-url }}
+        run: |
+          body="$RUNNER_TEMP/release-body.md"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > "$body"
+          if grep -q '^### Release integrity' "$body"; then
+            echo "Release notes already carry the release-integrity section."
+            exit 0
+          fi
+          attestation_url="${ATTESTATION_URL:-https://github.com/${GITHUB_REPOSITORY}/attestations}"
+          {
+            cat "$body"
+            if [ -s "$body" ]; then
+              echo
+            fi
+            cat <<EOF
+          ### Release integrity
+
+          - **SBOM (CycloneDX 1.5):** [asciichem-${VERSION}.cdx.json](https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/asciichem-${VERSION}.cdx.json)
+          - **Build provenance:** [attestation](${attestation_url}) over \`asciichem-${VERSION}.crate\` and the SBOM (SLSA v1, Sigstore-signed). Verify the downloaded artifacts with:
+
+            \`\`\`sh
+            gh attestation verify asciichem-${VERSION}.crate --repo ${GITHUB_REPOSITORY} --signer-workflow ${GITHUB_REPOSITORY}/.github/workflows/release.yml
+            \`\`\`
+          EOF
+          } > "$body.new"
+          mv "$body.new" "$body"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$body"
