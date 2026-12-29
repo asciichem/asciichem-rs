@@ -1,5 +1,7 @@
 # asciichem-rs
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/asciichem/asciichem-rs/badge)](https://scorecard.dev/viewer/?uri=github.com/asciichem/asciichem-rs)
+
 Rust implementation of **AsciiChem** — the ASCII syntax for chemistry
 (atoms with isotopes and charges, bonds, reactions, electron
 configurations) parsed into a semantic model.
