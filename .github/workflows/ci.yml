@@ -5,6 +5,8 @@ on:
   push:
     branches: [main]
 
+permissions: read-all
+
 env:
   # Hermetic CI: the corpus ref is pinned, never floating. Bump this
   # one line deliberately with each corpus release (the tag carries
@@ -30,15 +32,17 @@ jobs:
   # design.
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     continue-on-error: ${{ matrix.toolchain == 'nightly' }}
     strategy:
       fail-fast: false
       matrix:
         toolchain: [stable, nightly]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Clone conformance corpus (asciichem-tests)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: asciichem/asciichem-tests
           ref: ${{ env.CORPUS_REF }}
@@ -46,7 +50,7 @@ jobs:
       - name: Point the suite at the corpus
         run: echo "ASCIICHEM_CORPUS=$(pwd)/.asciichem-tests/corpus/fixtures" >> "$GITHUB_ENV"
       - name: Clone identity oracle corpus (chemomer/inchi-tests)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: chemomer/inchi-tests
           ref: ${{ env.CHEMOMER_CORPUS_REF }}
@@ -64,7 +68,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libutf8proc-dev
       - name: Checkout the leptris engine (pinned)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: leptris/leptris
           ref: ${{ env.LEPTRIS_REF }}
@@ -91,16 +95,19 @@ jobs:
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
       # `uses:` takes no expressions: one conditional step per channel.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: matrix.toolchain == 'stable'
         with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: matrix.toolchain == 'nightly'
+        with:
+          toolchain: nightly
       # Dependency build cache: the release identity-corpus leg compiles
       # chemomer in release, which dominates the job. The key carries the
       # rustc version, so the stable and nightly matrix legs key apart.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
         if: matrix.toolchain == 'stable'
       - run: cargo clippy --all-targets -- -D warnings
@@ -129,13 +136,15 @@ jobs:
   # day it ships. Nothing here is built from the checkout's source.
   published-smoke:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Install utf8proc (libleptris dependency)
         run: |
           sudo apt-get update
           sudo apt-get install -y libutf8proc-dev
       - name: Checkout the leptris engine (pinned)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: leptris/leptris
           ref: ${{ env.LEPTRIS_REF }}
@@ -159,12 +168,14 @@ jobs:
           echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # This job never checks out the workspace (it installs the published
       # crate), so there is no Cargo.lock to key on and no target
       # directory; keep the cargo registry cache whole instead of pruning
       # it against an empty package set.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-all-crates: true
           cache-targets: false
@@ -187,10 +198,12 @@ jobs:
   # and the referenceRender rows go live (MathML, HTML, LaTeX).
   plurimath-posture:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Clone conformance corpus (asciichem-tests)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: asciichem/asciichem-tests
           ref: ${{ env.CORPUS_REF }}
@@ -202,7 +215,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libutf8proc-dev
       - name: Checkout the leptris engine (pinned)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: leptris/leptris
           ref: ${{ env.LEPTRIS_REF }}
@@ -226,10 +239,11 @@ jobs:
           echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --features math -- -D warnings
       - run: cargo test --features math

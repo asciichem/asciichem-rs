@@ -5,8 +5,7 @@ on:
     - cron: "31 3 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: read-all
 
 env:
   # The leptris engine the crate links — the same pin the CI suite uses.
@@ -20,6 +19,8 @@ jobs:
   # waiting for the next PR. nightly is the canary: informational.
   readiness:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     continue-on-error: ${{ matrix.toolchain == 'nightly' }}
     strategy:
       fail-fast: false
@@ -31,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libutf8proc-dev
       - name: Checkout the leptris engine (pinned)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: leptris/leptris
           ref: ${{ env.LEPTRIS_REF }}
@@ -56,10 +57,14 @@ jobs:
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
       # `uses:` takes no expressions: one conditional step per channel.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: matrix.toolchain == 'stable'
-      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          toolchain: stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: matrix.toolchain == 'nightly'
+        with:
+          toolchain: nightly
       - name: Install the released crate
         run: |
           cargo install asciichem --root "$RUNNER_TEMP/install"
