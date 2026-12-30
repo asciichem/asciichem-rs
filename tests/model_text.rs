@@ -99,6 +99,19 @@ fn reactions_render_conditions_on_the_arrow() {
 }
 
 #[test]
+fn standalone_bond_nodes_render_in_place() {
+    // #131: the text formatter renders every Bond node where it
+    // stands, including a leading or trailing bond: a Molecule
+    // holding a lone bond (`A -` parses as Molecule[A],
+    // Molecule[Bond], Molecule[C]).
+    for input in [
+        "A -", "A =", "A -> B =", "A - C", "A - - B", "A(-)B", "A(-C)B", "(-)A",
+    ] {
+        round_trip(input);
+    }
+}
+
+#[test]
 fn cascades_fold_into_linked_steps() {
     round_trip("A -> B -> C");
     round_trip("A + B -> C ->[cat: Pd] D -> E");
