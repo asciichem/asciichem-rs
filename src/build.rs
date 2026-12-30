@@ -704,10 +704,23 @@ fn build_mechanism(value: &Value) -> Result<Node> {
 /// CrystalBuilder: the parameters split on `,`/`=`, the body re-parsed
 /// through the full formula grammar with its atoms kept.
 fn build_crystal(value: &Value) -> Result<Node> {
-    let hash = expect_hash(value)?;
+    // The grammar names `crystal >> name.maybe >> ...`: with no
+    // name/params/body capture the node is the bare literal string —
+    // the empty crystal record (the reference's builder gets nil
+    // captures).
+    let hash = match value {
+        Value::Hash(hash) => hash,
+        Value::String(_) => return Ok(Node::Crystal(Crystal::default())),
+        other => {
+            return Err(BuildError::Malformed(format!(
+                "expected hash, got {other:?}"
+            )))
+        }
+    };
     let name = strip_value(hash.get("crystal_name"));
     let params = parse_crystal_params(str_of(hash.get("crystal_params")).as_deref());
     let cell = |key: &str| params.get(key).cloned().flatten();
+    let body = strip_value(hash.get("crystal_body"));
     Ok(Node::Crystal(Crystal {
         name,
         a: cell("a"),
@@ -717,7 +730,7 @@ fn build_crystal(value: &Value) -> Result<Node> {
         beta: cell("beta"),
         gamma: cell("gamma"),
         spacegroup: cell("sg"),
-        atoms: crystal_atoms(str_of(hash.get("crystal_body")).as_deref())?,
+        atoms: crystal_atoms(body.as_deref())?,
     }))
 }
 
@@ -845,15 +858,15 @@ fn build_calculation(value: &Value) -> Result<Node> {
     validate_colon_lines(body.as_deref(), "calculation property")?;
     let (method, basis) = match params_raw {
         None => (None, None),
-        Some(params) => {
-            let mut parts = params.split('/');
-            let method = parts.next().unwrap_or_default().trim().to_string();
-            let basis = parts.next().unwrap_or_default().trim().to_string();
-            (
-                (!method.is_empty()).then_some(method),
-                (!basis.is_empty()).then_some(basis),
-            )
-        }
+        // The reference splits at the FIRST `/` and keeps both sides
+        // even when empty (`calc(/)` keeps method and basis as "").
+        Some(params) => match params.split_once('/') {
+            Some((method, basis)) => (
+                Some(method.trim().to_string()),
+                Some(basis.trim().to_string()),
+            ),
+            None => (Some(params.trim().to_string()), None),
+        },
     };
     let mut properties = Vec::new();
     for line in body.iter().flat_map(|body| body.split('\n')) {
@@ -864,9 +877,6 @@ fn build_calculation(value: &Value) -> Result<Node> {
         let Some((key, rest)) = line.split_once(':') else {
             continue;
         };
-        if key.trim().is_empty() {
-            continue;
-        }
         let tokens: Vec<&str> = rest.split_whitespace().collect();
         properties.push(CalculationProperty {
             title: key.trim().to_string(),
@@ -979,17 +989,25 @@ fn parse_entries(body: Option<&str>) -> Result<Vec<(String, String)>> {
 }
 
 fn split_flows(label: &str, value: &str) -> Result<(String, Vec<Flow>)> {
-    let mut clauses = value.split('|');
-    let reaction = clauses.next().unwrap_or_default().trim().to_string();
+    // The reference's String#split('|') drops trailing empty fields:
+    // `A |` is the bare reaction, while an interior empty clause
+    // (`A | | B`) stays and is rejected as unknown.
+    let mut parts: Vec<&str> = value.split('|').collect();
+    while parts.last().is_some_and(|part| part.is_empty()) {
+        parts.pop();
+    }
+    let mut clauses = parts.into_iter().map(str::trim);
+    let reaction = clauses.next().unwrap_or_default().to_string();
     let mut flows = vec![];
     for clause in clauses {
-        let clause = clause.trim();
         let Some((kind, payload)) = clause.split_once(':') else {
             return Err(BuildError::Malformed(format!(
                 "mechanism step {label:?} has an unknown clause: {clause:?} (supported: \"flow: SOURCE > TARGET\")"
             )));
         };
-        if kind.trim() != "flow" || payload.trim().is_empty() {
+        // `flow:` with an empty payload is an empty flow list — the
+        // reference requires the payload to exist, not to be non-empty.
+        if kind.trim() != "flow" {
             return Err(BuildError::Malformed(format!(
                 "mechanism step {label:?} has an unknown clause: {clause:?} (supported: \"flow: SOURCE > TARGET\")"
             )));
