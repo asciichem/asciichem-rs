@@ -86,6 +86,8 @@ enum Commands {
     Identity(IdentityArgs),
     /// Run chemistry checks; exit 1 on error, 0 if clean
     Lint(LintArgs),
+    /// Run the Model Context Protocol server on stdin/stdout (offline tools + resources)
+    Mcp,
     /// Parse CML XML and emit AsciiChem text
     #[command(name = "parse-cml", alias = "parse_cml")]
     ParseCml(ParseCmlArgs),
@@ -222,9 +224,9 @@ struct ValidateArgs {
 /// "Parse error: ", "Resolve error: ", ...) and the exit code the
 /// reference maps it to. `line` is empty when the command already
 /// wrote its own stderr block (roundtrip's mismatch report).
-struct Failure {
-    code: i32,
-    line: String,
+pub(crate) struct Failure {
+    pub(crate) code: i32,
+    pub(crate) line: String,
 }
 
 fn failure(code: i32, prefix: &str, message: impl std::fmt::Display) -> Failure {
@@ -282,6 +284,7 @@ where
         Commands::Convert(args) => cmd_convert(&args, out),
         Commands::Identity(args) => cmd_identity(&args, out),
         Commands::Lint(args) => cmd_lint(&args, out),
+        Commands::Mcp => cmd_mcp(out, err),
         Commands::ParseCml(args) => cmd_parse_cml(&args, out),
         Commands::Resolve(args) => cmd_resolve(&args, deps, out),
         Commands::Roundtrip(args) => cmd_roundtrip(&args, out, err),
@@ -423,7 +426,7 @@ fn parse_family(error: impl std::fmt::Display) -> Failure {
     failure(1, "Parse error: ", error)
 }
 
-fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
+pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
     match format {
         "mathml" => mathml::render_formula(nodes).map_err(parse_family),
         "text" => Ok(nodes
@@ -457,6 +460,18 @@ fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
             format!("unknown formatter :{other}"),
         )),
     }
+}
+
+// -- mcp ----------------------------------------------------------------
+
+/// The stdio Model Context Protocol server (`asciichem mcp`): JSON-RPC
+/// 2.0 over newline-delimited JSON, reading stdin and writing the
+/// protocol to the command's stdout. See [`crate::mcp`].
+fn cmd_mcp(out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    crate::mcp::serve(&mut input, out, err);
+    Ok(())
 }
 
 // -- parse-cml / roundtrip ----------------------------------------------

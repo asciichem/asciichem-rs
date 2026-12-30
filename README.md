@@ -104,6 +104,22 @@ per-block `mode=` attribute (`svg`, `structural-svg`, `mathml`, `html`,
 `latex`, `text`). See `integrations/pandoc/README.md`; `test.sh` is the
 integration test (skips without pandoc).
 
+## MCP server
+
+`asciichem mcp` runs a stdio Model Context Protocol server (JSON-RPC 2.0,
+newline-delimited) exposing the offline CLI surface as tools and resources —
+so agent clients (Claude Desktop, Claude Code, Cursor, ...) can parse, render,
+lint, identify, validate and round-trip chemistry directly:
+
+```json
+{ "mcpServers": { "asciichem": { "command": "asciichem", "args": ["mcp"] } } }
+```
+
+Tools: `parse`, `render`, `convert` (alias), `lint`, `identity`, `validate`,
+`roundtrip`, `version`. Resources: `asciichem://syntax/cheatsheet` and
+`asciichem://model/wire`. Everything is offline (no network); a bad source is
+returned as a tool error (`isError: true`) and the server keeps serving.
+
 ## Development
 
 ```sh
