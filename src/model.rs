@@ -728,52 +728,56 @@ fn render_molecule_annotations(mol: &Molecule) -> String {
     }
 }
 
-/// The molecule body walk: atoms in node order, the pending bond
-/// token rendering before the atom it precedes (the same pending
-/// semantics the Graph builder uses), groups walked in place, and
-/// aromatic bonds rendered through the Kekulé projection map (keyed
-/// by ordered atom-index pair). Nested molecules render through their
-/// own Display — their projection is computed per molecule.
+/// The molecule body walk: atoms and bonds in node order — every
+/// Bond renders in place, a leading or trailing bond (a Molecule
+/// holding a lone bond, e.g. `A - C` or `A -`) included — groups
+/// walked in place, and aromatic bonds rendered through the Kekulé
+/// projection map (keyed by ordered atom-index pair). The projection
+/// applies to the chain bond between the atoms on either side.
+/// Nested molecules render through their own Display — their
+/// projection is computed per molecule.
 fn render_molecule_body(nodes: &[Node], kinds: &HashMap<(usize, usize), String>) -> String {
     let mut out = String::new();
     let mut count = 0usize;
-    let mut pending: Option<&Bond> = None;
-    walk_body(nodes, kinds, &mut count, &mut pending, &mut out);
+    walk_body(nodes, kinds, &mut count, &mut out);
     out
 }
 
-fn walk_body<'a>(
-    nodes: &'a [Node],
+fn walk_body(
+    nodes: &[Node],
     kinds: &HashMap<(usize, usize), String>,
     count: &mut usize,
-    pending: &mut Option<&'a Bond>,
     out: &mut String,
 ) {
     for node in nodes {
         match node {
             Node::Atom(atom) => {
-                if let Some(bond) = pending.take() {
-                    if *count > 0 {
-                        if let Some(direction) = &bond.direction {
-                            out.push_str(if direction == "up" { "/" } else { "\\" });
-                        } else {
-                            let key = (*count - 1, *count);
-                            let glyph = kinds
-                                .get(&key)
-                                .map(|kind| if kind == "double" { "=" } else { "-" })
-                                .unwrap_or_else(|| bond.ascii());
-                            out.push_str(glyph);
-                        }
-                    }
-                }
                 out.push_str(&atom_text(atom));
                 *count += 1;
             }
-            Node::Bond(bond) => *pending = Some(bond),
+            Node::Bond(bond) => {
+                if let Some(direction) = &bond.direction {
+                    out.push_str(if direction == "up" { "/" } else { "\\" });
+                } else {
+                    let glyph = if *count > 0 {
+                        kinds.get(&(*count - 1, *count)).map(|kind| {
+                            if kind == "double" {
+                                "="
+                            } else {
+                                "-"
+                            }
+                        })
+                    } else {
+                        None
+                    }
+                    .unwrap_or_else(|| bond.ascii());
+                    out.push_str(glyph);
+                }
+            }
             Node::Group(group) => {
                 let (open, close) = group.chars();
                 out.push_str(open);
-                walk_body(&group.nodes, kinds, count, pending, out);
+                walk_body(&group.nodes, kinds, count, out);
                 out.push_str(close);
                 if let Some(multiplicity) = &group.multiplicity {
                     out.push_str(&format!("_{multiplicity}"));
