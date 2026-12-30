@@ -208,6 +208,19 @@ jobs:
             target/package/asciichem-${{ steps.release.outputs.version }}.crate
             dist/asciichem-${{ steps.release.outputs.version }}.cdx.json
 
+      - name: Export SLSA provenance (intoto.jsonl)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          crate="target/package/asciichem-${VERSION}.crate"
+          digest="sha256:$(sha256sum "$crate" | cut -d' ' -f1)"
+          out="dist/asciichem-${VERSION}.intoto.jsonl"
+          gh api "repos/${GITHUB_REPOSITORY}/attestations/${digest}" \
+            --jq '.attestations[].bundle.dsseEnvelope.payload' \
+            | head -n 1 | base64 -d > "$out"
+          jq -e '.predicateType and .subject' "$out" > /dev/null
+
       - name: Attach SBOM and crate to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -216,7 +229,8 @@ jobs:
         run: |
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
             "target/package/asciichem-${VERSION}.crate" \
-            "dist/asciichem-${VERSION}.cdx.json"
+            "dist/asciichem-${VERSION}.cdx.json" \
+            "dist/asciichem-${VERSION}.intoto.jsonl"
 
       - name: Link the SBOM and attestation in the release notes
         env:
