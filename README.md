@@ -95,6 +95,15 @@ Mapped onto the ecosystem's formal levels — see
 | L3 stereo | **yes** — tetrahedral chirality (`@`/`@@` → TH1/TH2), directional bonds (`/`/`\`), wedge/hash depiction; Hückel aromaticity + implicit-hydrogen perception with the declines; parity-correct canonical SMILES; the molfile stereo-code gate (V2000 codes 1/6 → wedge/hash, chirality crossing as a wedge) |
 | L4 identity | **partial** — InChI/AuxInfo/InChIKey derived in-process through the chemomer dependency, byte-exact against the recorded oracle identity family; identifier cross-validation and citation-grade resolution are not yet ported |
 
+## Pandoc filter
+
+`integrations/pandoc/asciichem.lua` is a Pandoc Lua filter that renders
+fenced `asciichem` code blocks through the `asciichem` CLI — SVG for
+HTML-family output, mhchem `\ce{...}` for LaTeX-family output, with a
+per-block `mode=` attribute (`svg`, `structural-svg`, `mathml`, `html`,
+`latex`, `text`). See `integrations/pandoc/README.md`; `test.sh` is the
+integration test (skips without pandoc).
+
 ## MCP server
 
 `asciichem mcp` runs a stdio Model Context Protocol server (JSON-RPC 2.0,
