@@ -5,8 +5,7 @@ on:
   schedule:
     - cron: "47 4 * * 2"
 
-permissions:
-  contents: read
+permissions: read-all
 
 env:
   # The leptris engine the crate links — the same pin the CI suite uses.
@@ -19,14 +18,16 @@ jobs:
   # feed the site's performance guide (guides/performance).
   benchmark:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install utf8proc (libleptris dependency)
         run: |
           sudo apt-get update
           sudo apt-get install -y libutf8proc-dev
       - name: Checkout the leptris engine (pinned)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: leptris/leptris
           ref: ${{ env.LEPTRIS_REF }}
@@ -50,10 +51,12 @@ jobs:
           echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # Dependency build cache for the release example; the reported
       # numbers are the workload's own timings, not the build's wall time.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run the shared-workload benchmark
         run: |
           rustc --version

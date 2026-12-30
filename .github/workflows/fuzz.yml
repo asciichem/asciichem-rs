@@ -10,8 +10,7 @@ on:
         required: false
         default: "120"
 
-permissions:
-  contents: read
+permissions: read-all
 
 env:
   # The leptris engine the crate links — the same pin the CI suite uses.
@@ -23,14 +22,16 @@ jobs:
   # from fuzz/corpus.
   fuzz:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install utf8proc (libleptris dependency)
         run: |
           sudo apt-get update
           sudo apt-get install -y libutf8proc-dev
       - name: Checkout the leptris engine (pinned)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: leptris/leptris
           ref: ${{ env.LEPTRIS_REF }}
@@ -54,11 +55,13 @@ jobs:
           echo "LEPTRIS_LIB_PATH=$LIBDIR" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=$LIBDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
           echo "Built: $LIB"
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
       # cargo-fuzz builds the fuzz workspace in fuzz/target; cache the whole
       # registry too (cargo-fuzz itself is installed with cargo install, and
       # its binary lands in ~/.cargo/bin, which the cache keeps as well).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: "fuzz -> target"
           cache-all-crates: true
@@ -70,7 +73,7 @@ jobs:
         run: cargo fuzz run parse_to_text -- -max_total_time=${{ inputs.seconds || '120' }}
       - name: Upload crashing artifact
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-artifacts
           path: fuzz/artifacts

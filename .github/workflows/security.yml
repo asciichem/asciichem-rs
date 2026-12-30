@@ -13,8 +13,7 @@ on:
     - cron: "43 5 * * 1"
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: read-all
 
 jobs:
   audit:
@@ -26,15 +25,17 @@ jobs:
       # ... and posts a check run on workflow_dispatch runs.
       checks: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       # Cargo.lock is not committed (library crate, gitignored): resolve
       # the current dependency graph so both the action and the summary
       # audit the lockfile.
       - name: Generate Cargo.lock
         run: cargo generate-lockfile
       - name: RustSec audit check
-        uses: rustsec/audit-check@v2.0.0
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
       - name: Audit summary and gate
