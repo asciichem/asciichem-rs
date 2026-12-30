@@ -95,6 +95,22 @@ Mapped onto the ecosystem's formal levels — see
 | L3 stereo | **yes** — tetrahedral chirality (`@`/`@@` → TH1/TH2), directional bonds (`/`/`\`), wedge/hash depiction; Hückel aromaticity + implicit-hydrogen perception with the declines; parity-correct canonical SMILES; the molfile stereo-code gate (V2000 codes 1/6 → wedge/hash, chirality crossing as a wedge) |
 | L4 identity | **partial** — InChI/AuxInfo/InChIKey derived in-process through the chemomer dependency, byte-exact against the recorded oracle identity family; identifier cross-validation and citation-grade resolution are not yet ported |
 
+## MCP server
+
+`asciichem mcp` runs a stdio Model Context Protocol server (JSON-RPC 2.0,
+newline-delimited) exposing the offline CLI surface as tools and resources —
+so agent clients (Claude Desktop, Claude Code, Cursor, ...) can parse, render,
+lint, identify, validate and round-trip chemistry directly:
+
+```json
+{ "mcpServers": { "asciichem": { "command": "asciichem", "args": ["mcp"] } } }
+```
+
+Tools: `parse`, `render`, `convert` (alias), `lint`, `identity`, `validate`,
+`roundtrip`, `version`. Resources: `asciichem://syntax/cheatsheet` and
+`asciichem://model/wire`. Everything is offline (no network); a bad source is
+returned as a tool error (`isError: true`) and the server keeps serving.
+
 ## Development
 
 ```sh
