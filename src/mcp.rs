@@ -112,9 +112,7 @@ fn handle_line(line: &str) -> Option<String> {
     };
     let params = object.get("params").cloned().unwrap_or(Value::Null);
     // A notification carries no id and gets no response.
-    let Some(id) = id else {
-        return None;
-    };
+    let id = id?;
     let outcome: Result<Value, (i64, String)> = match method {
         "initialize" => Ok(initialize_result(&params)),
         "ping" => Ok(json!({})),
