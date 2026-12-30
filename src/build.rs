@@ -818,9 +818,13 @@ fn build_spectrum(value: &Value) -> Result<Node> {
                 line = line.trim().to_string();
             }
         }
+        // The reference splits the remaining line at its first `:`; when
+        // the quoted assignment consumed the only colon, the whole
+        // remainder is the position and there is no intensity
+        // (`spectrum[ir]{3300": 100 "O-H}` -> position `3300O-H`).
         let (position, rest) = match line.split_once(':') {
             Some((position, rest)) => (position.trim().to_string(), rest),
-            None => (String::new(), line.as_str()),
+            None => (line.trim().to_string(), ""),
         };
         let tokens: Vec<&str> = rest.split_whitespace().collect();
         peaks.push(SpectrumPeak {
