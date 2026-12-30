@@ -48,8 +48,8 @@ jobs:
     permissions:
       # Create the git tag and the GitHub Release.
       contents: write
-      # Read the release PRs the release decision and changelog read from.
-      pull-requests: read
+      # Read and update the release PRs release-plz operates on.
+      pull-requests: write
       # crates.io trusted publishing (OIDC).
       id-token: write
     outputs:
