@@ -27,6 +27,7 @@ type Result<T> = std::result::Result<T, ParseError>;
 /// Parses a SMILES string into one `Node::Molecule` per
 /// dot-disconnected component.
 pub fn parse_smiles(smiles: &str) -> Result<Vec<Node>> {
+    crate::check_limits(smiles, false)?;
     SmilesParser::new(smiles).parse()
 }
 

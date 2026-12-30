@@ -103,6 +103,81 @@ impl std::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+impl ParseError {
+    /// Whether this error is a resource-limit rejection
+    /// ([`MAX_INPUT_BYTES`] / [`MAX_NESTING_DEPTH`]) rather than a
+    /// grammar rejection.
+    pub fn is_limit(&self) -> bool {
+        self.message.starts_with(LIMIT_EXCEEDED_PREFIX)
+    }
+}
+
+/// Resource limits for untrusted input (issue #144): the maximum source
+/// size and bracket nesting depth a parse accepts.
+///
+/// 1 MiB of source and 32 nested `(` / `[` / `{` levels — ~3x the
+/// shared corpus maximum (depth 10) and below every runtime's recursion
+/// ceiling (Python ~52, Ruby ~64; deeper Rust parses than
+/// [`INLINE_PARSE_DEPTH`] run on the deep-stack worker). Enforced before
+/// the parser runs: the violation is a [`ParseError`] whose
+/// [`ParseError::is_limit`] is true.
+pub const MAX_INPUT_BYTES: usize = 1_048_576;
+pub const MAX_NESTING_DEPTH: usize = 32;
+
+const LIMIT_EXCEEDED_PREFIX: &str = "input limit exceeded: ";
+
+/// The deepest bracket nesting in `source` (quoted text and backtick
+/// math are skipped — their contents are not chemistry structure).
+pub fn nesting_depth(source: &str) -> usize {
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    let mut quote: Option<char> = None;
+    for ch in source.chars() {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '`' {
+            quote = Some(ch);
+        } else if ch == '(' || ch == '[' || ch == '{' {
+            depth += 1;
+            if depth > deepest {
+                deepest = depth;
+            }
+        } else if (ch == ')' || ch == ']' || ch == '}') && depth > 0 {
+            depth -= 1;
+        }
+    }
+    deepest
+}
+
+fn limit_error(message: String) -> ParseError {
+    ParseError {
+        message: format!("{LIMIT_EXCEEDED_PREFIX}{message}"),
+    }
+}
+
+/// Validates `source` against the resource limits. `nesting: false`
+/// skips the bracket-depth scan (input grammars without bracket
+/// structure).
+pub(crate) fn check_limits(source: &str, nesting: bool) -> Result<(), ParseError> {
+    if source.len() > MAX_INPUT_BYTES {
+        return Err(limit_error(format!(
+            "{} bytes exceeds the {MAX_INPUT_BYTES}-byte limit",
+            source.len()
+        )));
+    }
+    if nesting {
+        let depth = nesting_depth(source);
+        if depth > MAX_NESTING_DEPTH {
+            return Err(limit_error(format!(
+                "nesting depth {depth} exceeds the {MAX_NESTING_DEPTH} limit"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub fn grammar() -> Result<&'static Grammar, ParseError> {
     static CELL: OnceLock<Result<Grammar, String>> = OnceLock::new();
     let loaded = CELL.get_or_init(|| {
@@ -179,9 +254,15 @@ mod worker {
 /// worker (the corpus fuzz cases genuinely need the 64 MiB stack).
 const INLINE_PARSE_MAX: usize = 16 * 1024;
 
+/// Inputs nested deeper than this go to the deep-stack worker even when
+/// short: PEG recursion depth tracks bracket nesting, and a debug build
+/// exhausts a caller stack a little past depth 32 (issue #144).
+const INLINE_PARSE_DEPTH: usize = 16;
+
 pub fn parse_nodes(input: &str) -> Result<Vec<model::Node>, ParseError> {
+    check_limits(input, true)?;
     let source = input.trim();
-    if source.len() <= INLINE_PARSE_MAX {
+    if source.len() <= INLINE_PARSE_MAX && nesting_depth(source) <= INLINE_PARSE_DEPTH {
         return parse_nodes_direct(source);
     }
     let owned = source.to_string();
@@ -199,8 +280,9 @@ pub(crate) fn parse_nodes_direct(source: &str) -> Result<Vec<model::Node>, Parse
 }
 
 pub fn parse_to_text(input: &str) -> Result<String, ParseError> {
+    check_limits(input, true)?;
     let source = input.trim();
-    if source.len() <= INLINE_PARSE_MAX {
+    if source.len() <= INLINE_PARSE_MAX && nesting_depth(source) <= INLINE_PARSE_DEPTH {
         return parse_to_text_inner(source);
     }
     let owned = source.to_string();
