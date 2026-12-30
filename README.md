@@ -120,6 +120,19 @@ Tools: `parse`, `render`, `convert` (alias), `lint`, `identity`, `validate`,
 `asciichem://model/wire`. Everything is offline (no network); a bad source is
 returned as a tool error (`isError: true`) and the server keeps serving.
 
+## Resource limits
+
+Untrusted input is capped before the parser runs (issue #144):
+
+| limit | value | constant |
+|---|---|---|
+| input size | 1 MiB | `MAX_INPUT_BYTES` |
+| bracket nesting depth | 32 | `MAX_NESTING_DEPTH` |
+
+A violation is a `ParseError` with `is_limit()` true and the message
+`input limit exceeded: ...`. The nesting scan skips quoted text and backtick
+math; SMILES and molfile inputs are size-capped only.
+
 ## Development
 
 ```sh
