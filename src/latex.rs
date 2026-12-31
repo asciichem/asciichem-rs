@@ -202,6 +202,17 @@ impl Latex {
                 }
                 Ok(parts.concat())
             }
+            Node::Polymer(polymer) => self.render_polymer(polymer),
+            Node::Peptide(peptide) => Ok(sequence_construct(
+                "peptide",
+                peptide.name.as_deref(),
+                &peptide.sequence_tokens(),
+            )),
+            Node::NucleicAcid(node) => Ok(sequence_construct(
+                "nucleic",
+                node.name.as_deref(),
+                &node.sequence_tokens(),
+            )),
             Node::Spectrum(_) | Node::Calculation(_) | Node::ZMatrix(_) => Err(crate::ParseError {
                 message: format!(
                     "not yet supported in the Rust core: {} rendering \
@@ -237,6 +248,55 @@ impl Latex {
         }
         Ok(terms.join(" + "))
     }
+
+    /// Polymer repeat units render as `[ … ]_{n}` with the adduct
+    /// `\cdot` connective between blocks (the reference's
+    /// `visit_polymer`).
+    fn render_polymer(
+        &mut self,
+        polymer: &crate::model::Polymer,
+    ) -> Result<String, crate::ParseError> {
+        let mut parts = vec!["\\text{polymer}".to_string()];
+        if let Some(name) = &polymer.name {
+            parts.push(format!("[{}]", wrap_latex(name)));
+        }
+        let fallback = polymer.param("n").map(str::to_string);
+        let mut units = Vec::new();
+        for block in &polymer.blocks {
+            let mut body = String::new();
+            for node in &block.nodes {
+                body.push_str(&self.render_node(node)?);
+            }
+            let subscript = block.count.clone().or_else(|| fallback.clone());
+            let sub = match subscript {
+                Some(subscript) => format!("_{{{subscript}}}"),
+                None => String::new(),
+            };
+            units.push(format!("[{body}]{sub}"));
+        }
+        parts.push(units.join("\\cdot "));
+        Ok(parts.concat())
+    }
+}
+
+// -- polymers and biologics helpers (grammar v0.14.0, asciichem-ruby#353)
+
+/// `<mrow>`-style sequence construct for peptides and nucleic acids:
+/// `\text{keyword}[name]token-token-…` with each token wrapped through
+/// `wrap_latex` (the reference's `sequence_construct`).
+fn sequence_construct(keyword: &str, name: Option<&str>, tokens: &[String]) -> String {
+    let mut parts = vec![format!("\\text{{{keyword}}}")];
+    if let Some(name) = name {
+        parts.push(format!("[{}]", wrap_latex(name)));
+    }
+    parts.push(
+        tokens
+            .iter()
+            .map(|token| wrap_latex(token))
+            .collect::<Vec<_>>()
+            .join("-"),
+    );
+    parts.concat()
 }
 
 /// One atom: lone-pair colons, isotope, element, subscript, the

@@ -187,6 +187,17 @@ fn render_node(node: &Node) -> Render<Node_> {
         Node::ElectronConfiguration(ec) => Ok(Node_::Element(render_electron_configuration(ec))),
         Node::Mechanism(mech) => Ok(Node_::Element(render_mechanism(mech))),
         Node::Crystal(crystal) => Ok(Node_::Element(render_crystal(crystal))),
+        Node::Polymer(polymer) => Ok(Node_::Element(render_polymer(polymer)?)),
+        Node::Peptide(peptide) => Ok(Node_::Element(sequence_construct(
+            "peptide",
+            peptide.name.as_deref(),
+            &peptide.sequence_tokens(),
+        ))),
+        Node::NucleicAcid(node) => Ok(Node_::Element(sequence_construct(
+            "nucleic",
+            node.name.as_deref(),
+            &node.sequence_tokens(),
+        ))),
         Node::Spectrum(_) | Node::Calculation(_) | Node::ZMatrix(_) => {
             Err(crate::build::BuildError::Unsupported(
                 // The reference renders these as tabular entries; the
@@ -604,6 +615,91 @@ fn named_bracket(content: &str) -> Element {
     mrow.children
         .push(Node_::Element(Element::text("mtext", content)));
     mrow.children.push(Node_::Element(Element::text("mo", "]")));
+    mrow
+}
+
+// -- polymers and biologics (grammar v0.14.0, asciichem-ruby#353) --------
+
+/// Polymer repeat units typeset in bracket notation with the degree
+/// of polymerization as a subscript (`[ … ]_n`); block copolymers join
+/// their blocks with the adduct `·` connective (the reference's
+/// `visit_polymer`).
+fn render_polymer(polymer: &crate::model::Polymer) -> Render<Element> {
+    let mut mrow = Element::new("mrow");
+    mrow.children.push(Node_::Element(Element::mi("polymer")));
+    if let Some(name) = &polymer.name {
+        mrow.children.push(Node_::Element(named_bracket(name)));
+    }
+    let fallback = polymer.param("n").map(str::to_string);
+    for (index, block) in polymer.blocks.iter().enumerate() {
+        if index > 0 {
+            mrow.children.push(Node_::Element(Element::text("mo", "·")));
+        }
+        mrow.children.push(Node_::Element(polymer_block_element(
+            block,
+            fallback.as_deref(),
+        )?));
+    }
+    Ok(mrow)
+}
+
+/// The repeat-unit bracket `[ … ]` with the subscript (the block
+/// count, else the polymer's n); `unknown` typesets as an identifier,
+/// digits as a number.
+fn polymer_block_element(
+    block: &crate::model::PolymerBlock,
+    fallback_subscript: Option<&str>,
+) -> Render<Element> {
+    let mut bracket = Element::new("mrow");
+    bracket
+        .children
+        .push(Node_::Element(Element::text("mo", "[")));
+    for node in &block.nodes {
+        bracket.children.push(render_node(node)?);
+    }
+    bracket
+        .children
+        .push(Node_::Element(Element::text("mo", "]")));
+    let Some(subscript) = block.count.as_deref().or(fallback_subscript) else {
+        return Ok(bracket);
+    };
+    let mut msub = Element::new("msub");
+    msub.children.push(Node_::Element(bracket));
+    msub.children
+        .push(Node_::Element(subscript_element(subscript)));
+    Ok(msub)
+}
+
+fn subscript_element(value: &str) -> Element {
+    let digits = !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit());
+    if digits {
+        Element::text("mn", value)
+    } else {
+        Element::mi(value)
+    }
+}
+
+/// `<mrow><mi>kind</mi>[name]<mrow>token-token-…</mrow></mrow>` — the
+/// peptide/nucleic-acid sequence row in chemical order.
+fn sequence_construct(keyword: &str, name: Option<&str>, tokens: &[String]) -> Element {
+    let mut mrow = Element::new("mrow");
+    mrow.children.push(Node_::Element(Element::mi(keyword)));
+    if let Some(name) = name {
+        mrow.children.push(Node_::Element(named_bracket(name)));
+    }
+    mrow.children.push(Node_::Element(sequence_row(tokens)));
+    mrow
+}
+
+fn sequence_row(tokens: &[String]) -> Element {
+    let mut mrow = Element::new("mrow");
+    for (index, token) in tokens.iter().enumerate() {
+        if index > 0 {
+            mrow.children.push(Node_::Element(Element::text("mo", "-")));
+        }
+        mrow.children
+            .push(Node_::Element(Element::text("mtext", token)));
+    }
     mrow
 }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::identity;
 use crate::layout;
 use crate::linter::periodic_table;
-use crate::model::{self, Node};
+use crate::model::{self, ruby_inspect, Node};
 use crate::perception;
 use crate::structure;
 
@@ -414,6 +414,162 @@ fn check_fractional_coords(crystal: &model::Crystal, diagnostics: &mut Vec<Diagn
 /// parses, anything else (including nil) skips the check.
 fn numeric(value: Option<&str>) -> Option<f64> {
     value?.trim().parse::<f64>().ok()
+}
+
+// -- polymer count -------------------------------------------------------
+
+/// Validates polymerization degrees on [`Node::Polymer`] nodes (the
+/// reference's `PolymerCountCheck`, asciichem-ruby#353): the outer `n`
+/// parameter is required and must be a positive integer or "unknown";
+/// each block's `count`, when present, must also be a positive integer
+/// or "unknown". Zero, leading-zero spellings, and non-numeric values
+/// are errors. The parser accepts any authored value; this check
+/// judges the chemistry.
+pub fn polymer_count(formula: &[Node]) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for node in walk(formula) {
+        let Node::Polymer(polymer) = node else {
+            continue;
+        };
+        check_polymer_degree(polymer, &mut diagnostics);
+        for block in &polymer.blocks {
+            check_block_count(polymer, block, &mut diagnostics);
+        }
+    }
+    diagnostics
+}
+
+fn polymer_label(polymer: &model::Polymer) -> &str {
+    polymer.name.as_deref().unwrap_or("unnamed")
+}
+
+/// `unknown` or a positive integer without a leading zero
+/// (`\A[1-9]\d*\z`).
+fn valid_degree(value: &str) -> bool {
+    value == "unknown"
+        || (!value.is_empty()
+            && value.as_bytes()[0].is_ascii_digit()
+            && value.as_bytes()[0] != b'0'
+            && value.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn check_polymer_degree(polymer: &model::Polymer, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(value) = polymer.param("n") else {
+        diagnostics.push(Diagnostic::error(
+            format!(
+                "polymer {} needs a degree of polymerization (n=positive integer or unknown)",
+                polymer_label(polymer)
+            ),
+            Some(polymer.diagnostic_label()),
+        ));
+        return;
+    };
+    if valid_degree(value) {
+        return;
+    }
+    diagnostics.push(Diagnostic::error(
+        format!(
+            "polymer {} has invalid degree of polymerization {} (n=positive integer or unknown)",
+            polymer_label(polymer),
+            ruby_inspect(value)
+        ),
+        Some(polymer.diagnostic_label()),
+    ));
+}
+
+fn check_block_count(
+    polymer: &model::Polymer,
+    block: &model::PolymerBlock,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(count) = block.count.as_deref() else {
+        return;
+    };
+    if valid_degree(count) {
+        return;
+    }
+    diagnostics.push(Diagnostic::error(
+        format!(
+            "polymer {} has invalid block count {} (positive integer or unknown)",
+            polymer_label(polymer),
+            ruby_inspect(count)
+        ),
+        Some(polymer.diagnostic_label()),
+    ));
+}
+
+// -- biologic sequence ---------------------------------------------------
+
+/// Validates peptide residue codes and nucleic-acid bases on the
+/// sequence nodes (the reference's `BiologicSequenceCheck`,
+/// asciichem-ruby#353). The parser rejects unknown codes and mixed
+/// alphabets on input; this check holds the same line for directly
+/// constructed models (wire ingestion, tests).
+pub fn biologic_sequence(formula: &[Node]) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for node in walk(formula) {
+        match node {
+            Node::Peptide(peptide) => check_peptide_sequence(peptide, &mut diagnostics),
+            Node::NucleicAcid(nucleic) => check_nucleic_sequence(nucleic, &mut diagnostics),
+            _ => {}
+        }
+    }
+    diagnostics
+}
+
+fn sequence_label(name: Option<&str>) -> &str {
+    name.unwrap_or("unnamed")
+}
+
+fn check_peptide_sequence(peptide: &model::Peptide, diagnostics: &mut Vec<Diagnostic>) {
+    for residue in &peptide.residues {
+        if model::PEPTIDE_RESIDUE_CODES.contains(&residue.code.as_str()) {
+            continue;
+        }
+        diagnostics.push(Diagnostic::error(
+            format!(
+                "peptide {} has unknown residue code {} (allowed: {})",
+                sequence_label(peptide.name.as_deref()),
+                ruby_inspect(&residue.code),
+                model::PEPTIDE_RESIDUE_CODES.join(", ")
+            ),
+            Some(peptide.diagnostic_label()),
+        ));
+    }
+}
+
+fn check_nucleic_sequence(node: &model::NucleicAcid, diagnostics: &mut Vec<Diagnostic>) {
+    let Some(allowed) = model::nucleic_bases(&node.kind) else {
+        diagnostics.push(Diagnostic::error(
+            format!(
+                "nucleic-acid {} has unknown kind {} (allowed: {})",
+                sequence_label(node.name.as_deref()),
+                ruby_inspect(&node.kind),
+                model::NUCLEIC_KINDS.join(", ")
+            ),
+            Some(node.diagnostic_label()),
+        ));
+        return;
+    };
+    for base in &node.bases {
+        if allowed.contains(&base.code.as_str()) {
+            continue;
+        }
+        let prefix = format!("nucleic-acid {}", sequence_label(node.name.as_deref()));
+        let allowed_list = allowed.join(", ");
+        let message = if Some(base.code.as_str()) == model::nucleic_other_base(&node.kind) {
+            format!(
+                "{prefix} does not accept base {} (mixed alphabets: {} accepts {allowed_list})",
+                base.code, node.kind
+            )
+        } else {
+            format!(
+                "{prefix} has invalid base {} (allowed: {allowed_list})",
+                ruby_inspect(&base.code)
+            )
+        };
+        diagnostics.push(Diagnostic::error(message, Some(node.diagnostic_label())));
+    }
 }
 
 // -- element validation --------------------------------------------------
@@ -975,34 +1131,6 @@ fn flow_format_order(value: f64) -> String {
     } else {
         format!("{value:.1}")
     }
-}
-
-/// Ruby `String#inspect` shape for the message text: the string in
-/// double quotes with the control/quote/backslash and `#{`-class
-/// escapes.
-fn ruby_inspect(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => out.push_str("\\#"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\u{000B}' => out.push_str("\\v"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{0007}' => out.push_str("\\a"),
-            '\u{001B}' => out.push_str("\\e"),
-            ch if ch.is_control() => out.push_str(&format!("\\u{:04X}", ch as u32)),
-            ch => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
 }
 
 // -- shared walk ---------------------------------------------------------

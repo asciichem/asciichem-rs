@@ -146,7 +146,7 @@ struct ConvertArgs {
     /// Read source from a file
     #[arg(short = 'f', long)]
     file: Option<String>,
-    /// Input grammar: asciichem|smiles|reaction-smiles|smarts|molfile|sdf|xyz|cif|jcamp|mhchem
+    /// Input grammar: asciichem|smiles|reaction-smiles|smarts|molfile|sdf|xyz|cif|jcamp|mhchem|helm
     #[arg(long, default_value = "asciichem")]
     from: String,
     /// Output format
@@ -399,6 +399,7 @@ fn ingest(source: &str, from: &str) -> Result<Vec<Vec<Node>>, ParseError> {
         "cif" => crate::cif::parse_cif(source).map(|nodes| vec![nodes]),
         "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source).map(|nodes| vec![nodes]),
         "mhchem" => crate::mhchem::parse_mhchem(source).map(|nodes| vec![nodes]),
+        "helm" => crate::helm::parse_helm(source).map(|nodes| vec![nodes]),
         other => Err(ParseError {
             message: format!("unknown --from grammar: {other}"),
         }),
@@ -509,6 +510,9 @@ pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
         "omml" => crate::omml::render_formula(nodes)
             .map_err(|message| failure(2, "Format error: ", message)),
         "jats" => crate::jats::render_formula(nodes).map_err(parse_family),
+        "helm" => {
+            crate::helm::write_helm(nodes).map_err(|error| failure(2, "Format error: ", error))
+        }
         "html" => html::render_formula(nodes).map_err(parse_family),
         "latex" => latex::render_formula(nodes).map_err(parse_family),
         other => Err(failure(
@@ -810,6 +814,15 @@ fn cmd_identity(args: &IdentityArgs, out: &mut dyn Write) -> Result<(), Failure>
     let documents =
         ingest(&source, &args.from).map_err(|error| failure(5, "Identity error: ", error))?;
     let nodes: Vec<Node> = documents.into_iter().flatten().collect();
+    // Polymers, peptides, and nucleic acids have no InChI form; say so
+    // by name instead of the generic "needs exactly one molecule".
+    if let Some(kind) = nodes.iter().find_map(identity::not_inchi_able_kind) {
+        return Err(failure(
+            5,
+            "Identity error: ",
+            format!("not InChI-able: {kind}"),
+        ));
+    }
     let molecules = molecules_in(&nodes);
     if molecules.len() != 1 {
         return Err(failure(

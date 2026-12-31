@@ -14,15 +14,17 @@
 //! message, for stable output). Extending is [`Registry::new`] +
 //! [`Registry::add`] — a caller-composed registry runs any check list.
 //!
-//! # Checks (the reference's fourteen, and where they stand here)
+//! # Checks (the reference's sixteen, and where they stand here)
 //!
-//! balance, bracket balance, charge balance, crystal sanity (cell
-//! lengths positive, angles in (0, 180], fractional coordinates in
-//! [0, 1)), element validation, identifier consistency, identifier
-//! format, the engine-scaled identity cross-check, isotope sanity,
-//! mechanism flow, unclosed rings, and valence are ported and gated
-//! (the reference's spec semantics mirrored in [`checks`], the shared
-//! corpus's `linter-expectations` family in `tests/corpus.rs`).
+//! balance, biologic sequence, bracket balance, charge balance,
+//! crystal sanity (cell lengths positive, angles in (0, 180],
+//! fractional coordinates in [0, 1)), element validation, identifier
+//! consistency, identifier format, the engine-scaled identity
+//! cross-check, isotope sanity, mechanism flow, polymer count
+//! (degree of polymerization and block counts), unclosed rings, and
+//! valence are ported and gated (the reference's spec semantics
+//! mirrored in [`checks`], the shared corpus's `linter-expectations`
+//! family in `tests/corpus.rs`).
 //!
 //! Two reference checks have no Rust counterpart YET, by
 //! construction rather than omission: SpectrumPeakCheck and
@@ -200,6 +202,7 @@ pub fn builtin() -> &'static Registry {
     CELL.get_or_init(|| {
         let mut registry = Registry::new();
         registry.add("balance", checks::balance);
+        registry.add("biologic_sequence", checks::biologic_sequence);
         registry.add("bracket_balance", checks::bracket_balance);
         registry.add("charge_balance", checks::charge_balance);
         registry.add("crystal_sanity", checks::crystal_sanity);
@@ -209,6 +212,7 @@ pub fn builtin() -> &'static Registry {
         registry.add("identity_cross_check", checks::identity_cross_check);
         registry.add("isotope_sanity", checks::isotope_sanity);
         registry.add("mechanism_flow", checks::mechanism_flow);
+        registry.add("polymer_count", checks::polymer_count);
         registry.add("unclosed_ring", checks::unclosed_ring);
         registry.add("valence", checks::valence);
         registry
@@ -242,6 +246,7 @@ mod tests {
             names,
             [
                 "balance",
+                "biologic_sequence",
                 "bracket_balance",
                 "charge_balance",
                 "crystal_sanity",
@@ -251,6 +256,7 @@ mod tests {
                 "identity_cross_check",
                 "isotope_sanity",
                 "mechanism_flow",
+                "polymer_count",
                 "unclosed_ring",
                 "valence",
             ]

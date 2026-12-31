@@ -431,6 +431,9 @@ fn tool_identity(arguments: &Value) -> Result<String, ToolError> {
     let input = required_str(arguments, "input")?;
     let from = from_argument(arguments)?;
     let nodes = ingest(&input, &from).map_err(ToolError::Tool)?;
+    if let Some(kind) = nodes.iter().find_map(identity::not_inchi_able_kind) {
+        return Err(ToolError::Tool(format!("not InChI-able: {kind}")));
+    }
     let molecules = molecules_in(&nodes);
     if molecules.len() != 1 {
         return Err(ToolError::Tool(format!(

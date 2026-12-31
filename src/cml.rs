@@ -265,7 +265,7 @@ const ATOM_FIELDS: [(&str, &str); 7] = [
 ];
 
 /// Top-level channel element names.
-const TOP_LEVEL_ELEMENTS: [&str; 11] = [
+const TOP_LEVEL_ELEMENTS: [&str; 14] = [
     "electronConfiguration",
     "embeddedMath",
     "text",
@@ -274,6 +274,9 @@ const TOP_LEVEL_ELEMENTS: [&str; 11] = [
     "spectrum",
     "calculation",
     "zmatrix",
+    "polymer",
+    "peptide",
+    "nucleic-acid",
     "adduct",
     "electron",
     "cell",
@@ -484,6 +487,9 @@ fn top_level_payload(node: &Node) -> Result<(&'static str, String), CmlError> {
         Node::Spectrum(_) => Ok(("spectrum", node.to_string())),
         Node::Calculation(_) => Ok(("calculation", node.to_string())),
         Node::ZMatrix(_) => Ok(("zmatrix", node.to_string())),
+        Node::Polymer(_) => Ok(("polymer", node.to_string())),
+        Node::Peptide(_) => Ok(("peptide", node.to_string())),
+        Node::NucleicAcid(_) => Ok(("nucleic-acid", node.to_string())),
         Node::Adduct(_) => Ok(("adduct", node.to_string())),
         Node::Electron(_) => Ok(("electron", node.to_string())),
         Node::Cell(_) => Ok(("cell", node.to_string())),
