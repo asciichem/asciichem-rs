@@ -549,6 +549,48 @@ pub struct Adduct {
     pub components: Vec<Molecule>,
 }
 
+/// The free electron (grammar v0.12.0): a first-class species in
+/// half-reactions and electrode notation. `e^-` carries charge "-",
+/// `e^+` charge "+"; a leading coefficient counts electrons (`2e^-`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Electron {
+    pub coefficient: Option<String>,
+    pub charge: String,
+}
+
+impl Electron {
+    pub fn stoichiometric_coefficient(&self) -> usize {
+        match self.coefficient.as_deref().map(leading_integer) {
+            Some(count) if count > 0 => count as usize,
+            _ => 1,
+        }
+    }
+
+    pub fn charge_value(&self) -> i64 {
+        if self.charge == "+" {
+            1
+        } else {
+            -1
+        }
+    }
+}
+
+/// One half of an electrochemical cell (grammar v0.12.0): the species
+/// on one side of the salt bridge, in author order, joined by the
+/// phase boundary `|`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HalfCell {
+    pub species: Vec<Molecule>,
+}
+
+/// The electrochemical cell (grammar v0.12.0): two half-cells joined
+/// by the salt bridge `||` (`Zn(s) | Zn^2+(aq) || Cu^2+(aq) | Cu(s)`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    pub left: HalfCell,
+    pub right: HalfCell,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Atom(Atom),
@@ -556,6 +598,8 @@ pub enum Node {
     Group(Group),
     Molecule(Molecule),
     Adduct(Adduct),
+    Electron(Electron),
+    Cell(Cell),
     Reaction(Reaction),
     ReactionCascade(ReactionCascade),
     ElectronConfiguration(ElectronConfiguration),
@@ -609,6 +653,8 @@ impl Node {
             Node::Adduct(adduct) => {
                 format!("Adduct({} components)", adduct.components.len())
             }
+            Node::Electron(_) => "Electron".to_string(),
+            Node::Cell(_) => "Cell".to_string(),
             Node::Reaction(reaction) => reaction.diagnostic_label(),
             Node::ReactionCascade(_) => "Reaction Cascade".to_string(),
             Node::ElectronConfiguration(_) => "Electron Configuration".to_string(),
@@ -623,6 +669,15 @@ impl Node {
             Node::Text(_) => "Text".to_string(),
         }
     }
+}
+
+fn half_cell_text(half_cell: &HalfCell) -> String {
+    half_cell
+        .species
+        .iter()
+        .map(|m| Node::Molecule(m.clone()).to_string())
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 fn render_terms(nodes: &[Node]) -> String {
@@ -864,6 +919,22 @@ impl fmt::Display for Node {
                     })
                     .collect();
                 write!(f, "{}", parts.join(" . "))
+            }
+            Node::Electron(electron) => {
+                write!(
+                    f,
+                    "{}e^{}",
+                    electron.coefficient.as_deref().unwrap_or(""),
+                    electron.charge
+                )
+            }
+            Node::Cell(cell) => {
+                write!(
+                    f,
+                    "{} || {}",
+                    half_cell_text(&cell.left),
+                    half_cell_text(&cell.right)
+                )
             }
             Node::Reaction(reaction) => {
                 let left = render_terms(&reaction.reactants);

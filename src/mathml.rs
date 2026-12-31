@@ -162,6 +162,26 @@ fn render_node(node: &Node) -> Render<Node_> {
             }
             Ok(Node_::Element(mrow))
         }
+        Node::Electron(electron) => {
+            let mut mrow = Element::new("mrow");
+            if let Some(coef) = &electron.coefficient {
+                mrow.children
+                    .push(Node_::Element(Element::text("mn", coef)));
+            }
+            let super_node = charge_row(&electron.charge)
+                .unwrap_or_else(|| Element::text("mo", &electron.charge));
+            mrow.children
+                .push(Node_::Element(wrap("msup", Element::mi("e"), super_node)));
+            Ok(Node_::Element(mrow))
+        }
+        Node::Cell(cell) => {
+            let mut mrow = Element::new("mrow");
+            mrow.children.push(render_half_cell(&cell.left)?);
+            mrow.children
+                .push(Node_::Element(Element::text("mo", "||")));
+            mrow.children.push(render_half_cell(&cell.right)?);
+            Ok(Node_::Element(mrow))
+        }
         Node::Reaction(reaction) => Ok(Node_::Element(render_reaction(reaction)?)),
         Node::ReactionCascade(cascade) => Ok(Node_::Element(render_cascade(cascade)?)),
         Node::ElectronConfiguration(ec) => Ok(Node_::Element(render_electron_configuration(ec))),
@@ -315,6 +335,18 @@ fn render_molecule(mol: &crate::model::Molecule) -> Render<Element> {
             .push(Node_::Element(Element::text("mo", glyph)));
     }
     Ok(mrow)
+}
+
+fn render_half_cell(half: &crate::model::HalfCell) -> Render<Node_> {
+    let mut mrow = Element::new("mrow");
+    for (index, species) in half.species.iter().enumerate() {
+        if index > 0 {
+            mrow.children.push(Node_::Element(Element::text("mo", "|")));
+        }
+        mrow.children
+            .push(render_node(&Node::Molecule(species.clone()))?);
+    }
+    Ok(Node_::Element(mrow))
 }
 
 fn render_atom(atom: &crate::model::Atom) -> Element {

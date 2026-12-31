@@ -94,6 +94,18 @@ fn walk(
             Ok(())
         }
         Node::Atom(atom) => walk_atom(atom, acc, mult),
+        Node::Electron(electron) => {
+            let coefficient = if top {
+                1
+            } else {
+                electron.stoichiometric_coefficient() as i64
+            };
+            acc.charge += electron.charge_value() * mult * coefficient;
+            Ok(())
+        }
+        Node::Cell(_) => Err(QuantitiesError::new(
+            "cannot compose Cell: unsupported node kind",
+        )),
         Node::Bond(_) | Node::EmbeddedMath(_) | Node::Text(_) | Node::ElectronConfiguration(_) => {
             Ok(())
         }
@@ -209,6 +221,8 @@ fn node_kind_name(node: &Node) -> &'static str {
         Node::Group(_) => "Group",
         Node::Molecule(_) => "Molecule",
         Node::Adduct(_) => "Adduct",
+        Node::Electron(_) => "Electron",
+        Node::Cell(_) => "Cell",
         Node::Reaction(_) => "Reaction",
         Node::ReactionCascade(_) => "ReactionCascade",
         Node::ElectronConfiguration(_) => "ElectronConfiguration",
@@ -324,17 +338,27 @@ pub fn balance(nodes: &[Node]) -> Result<Vec<Node>, QuantitiesError> {
         .enumerate()
     {
         let coefficient = coefficients[position];
-        if coefficient > 1 && !matches!(node, Node::Molecule(_)) {
+        if coefficient > 1 && !matches!(node, Node::Molecule(_) | Node::Electron(_)) {
             return Err(QuantitiesError::new(
                 "cannot balance: only molecules can carry a coefficient",
             ));
         }
-        if let Node::Molecule(molecule) = node {
-            molecule.coefficient = if coefficient > 1 {
-                Some(coefficient.to_string())
-            } else {
-                None
-            };
+        match node {
+            Node::Molecule(molecule) => {
+                molecule.coefficient = if coefficient > 1 {
+                    Some(coefficient.to_string())
+                } else {
+                    None
+                };
+            }
+            Node::Electron(electron) => {
+                electron.coefficient = if coefficient > 1 {
+                    Some(coefficient.to_string())
+                } else {
+                    None
+                };
+            }
+            _ => {}
         }
     }
     let mut result = nodes.to_vec();

@@ -64,7 +64,8 @@ use std::fmt;
 use std::os::raw::{c_char, c_int};
 
 use crate::model::{
-    leading_integer, Atom, Bond, Conditions, Group, Molecule, Node, Reaction, ReactionCascade,
+    leading_integer, Atom, Bond, Conditions, Electron, Group, Molecule, Node, Reaction,
+    ReactionCascade,
 };
 
 /// The CML core namespace (the standard wire).
@@ -262,7 +263,7 @@ const ATOM_FIELDS: [(&str, &str); 6] = [
 ];
 
 /// Top-level channel element names.
-const TOP_LEVEL_ELEMENTS: [&str; 9] = [
+const TOP_LEVEL_ELEMENTS: [&str; 11] = [
     "electronConfiguration",
     "embeddedMath",
     "text",
@@ -272,6 +273,8 @@ const TOP_LEVEL_ELEMENTS: [&str; 9] = [
     "calculation",
     "zmatrix",
     "adduct",
+    "electron",
+    "cell",
 ];
 
 /// The per-reaction conditions channel: model side → wire attribute
@@ -480,6 +483,8 @@ fn top_level_payload(node: &Node) -> Result<(&'static str, String), CmlError> {
         Node::Calculation(_) => Ok(("calculation", node.to_string())),
         Node::ZMatrix(_) => Ok(("zmatrix", node.to_string())),
         Node::Adduct(_) => Ok(("adduct", node.to_string())),
+        Node::Electron(_) => Ok(("electron", node.to_string())),
+        Node::Cell(_) => Ok(("cell", node.to_string())),
         other => Err(CmlError::Unsupported(other.diagnostic_label())),
     }
 }
@@ -613,23 +618,49 @@ fn emit_participant(
     role: &str,
     molecule: &Node,
 ) -> Result<bool, CmlError> {
-    let Node::Molecule(molecule) = molecule else {
-        return Err(CmlError::Unsupported(format!(
-            "reaction participant {}",
-            molecule.diagnostic_label()
-        )));
-    };
     let participant = child_element(list, role)?;
     let substance = child_element(participant, "substance")?;
     set_attribute(substance, "role", role)?;
-    let (molecule_el, extensions) = emit_molecule(dom, ids, molecule)?;
-    unsafe {
-        check(
-            ffi::leptris_element_append_child(substance, molecule_el),
-            "molecule attach",
-        )?
-    };
-    Ok(extensions)
+    match molecule {
+        Node::Molecule(molecule) => {
+            let (molecule_el, extensions) = emit_molecule(dom, ids, molecule)?;
+            unsafe {
+                check(
+                    ffi::leptris_element_append_child(substance, molecule_el),
+                    "molecule attach",
+                )?
+            };
+            Ok(extensions)
+        }
+        Node::Electron(electron) => {
+            // CML has no electron species: carry the term as an
+            // atom-less molecule titled `electron` (charge folded into
+            // the title when positive) with `count` for the coefficient
+            // - the reference adapter's mapping.
+            let element = dom.create_element("molecule")?;
+            set_attribute(element, "id", &ids.next_molecule())?;
+            let title = if electron.charge == "-" {
+                "electron".to_string()
+            } else {
+                format!("electron:{}", electron.charge)
+            };
+            set_attribute(element, "title", &title)?;
+            if let Some(coefficient) = &electron.coefficient {
+                set_attribute(element, "count", coefficient)?;
+            }
+            unsafe {
+                check(
+                    ffi::leptris_element_append_child(substance, element),
+                    "molecule attach",
+                )?
+            };
+            Ok(false)
+        }
+        other => Err(CmlError::Unsupported(format!(
+            "reaction participant {}",
+            other.diagnostic_label()
+        ))),
+    }
 }
 
 fn emit_reaction_list(
@@ -1556,5 +1587,22 @@ fn read_participant(element: &XNode) -> Result<Node, CmlError> {
     let molecule = substance
         .child("molecule")
         .ok_or_else(|| CmlError::Invalid("substance without molecule".into()))?;
+    let title = molecule.attr("title");
+    let has_atom_array = molecule
+        .children
+        .iter()
+        .any(|child| child.is_core() && child.local == "atomArray");
+    if !has_atom_array && matches!(title, Some(t) if t == "electron" || t.starts_with("electron:"))
+    {
+        let charge = if title.is_some_and(|t| t.ends_with(":+")) {
+            "+"
+        } else {
+            "-"
+        };
+        return Ok(Node::Electron(Electron {
+            coefficient: molecule.attr("count").map(str::to_string),
+            charge: charge.to_string(),
+        }));
+    }
     Ok(Node::Molecule(read_molecule(molecule)?))
 }
