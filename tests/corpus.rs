@@ -2578,3 +2578,178 @@ fn structure_interchange_contract() {
         failures.join("\n")
     );
 }
+
+// -- OMML and JATS families (corpus 0.38.0; asciichem-ruby#350) ---------
+// OMML goldens are byte-exact embedded-math output (referenceRender
+// rows skip in the math-less posture — the documented degradation).
+// JATS rows are byte-exact where runtime-independent (`jats`) and
+// structural (`jatsIncludes` / `jatsOmits`) where the payload embeds
+// the runtime's own SVG rendering. Both families ride the pin bump:
+// an absent family file skips and reports, the same visible-gap
+// posture as a fresh clone.
+
+#[test]
+fn omml_golden_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("omml.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        eprintln!(
+            "omml.json not in the corpus pin yet — the family activates at the next pin bump; skipping"
+        );
+        return;
+    };
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&text).expect("valid fixture JSON");
+
+    let mut pass = 0;
+    let mut skipped: Vec<String> = Vec::new();
+    let mut mismatches: Vec<String> = Vec::new();
+    for case in &cases {
+        let id = case_id(case);
+        let Some(golden) = case.get("omml").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        // referenceRender rows embed the reference's math-engine
+        // output (Plurimath); the math-less posture skips them by
+        // contract (corpus schema), the same two-posture shape as the
+        // MathML goldens.
+        if case
+            .get("referenceRender")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+            && !asciichem::math_plurimath::math_available()
+        {
+            skipped.push(format!("{id}: reference-render row (math feature off)"));
+            continue;
+        }
+        let input = case
+            .get("input")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let nodes = match asciichem::parse_nodes(input) {
+            Ok(nodes) => nodes,
+            Err(error) => {
+                mismatches.push(format!("{id}: parse failed for {input:?}: {error}"));
+                continue;
+            }
+        };
+        match asciichem::omml::render_formula(&nodes) {
+            Ok(output) if output == golden => pass += 1,
+            Ok(output) => mismatches.push(format!(
+                "{id}: OMML mismatch for {input:?}\n--- golden\n{golden}\n--- actual\n{output}"
+            )),
+            Err(error) => mismatches.push(format!("{id}: omml error: {error}")),
+        }
+    }
+
+    assert!(
+        mismatches.is_empty(),
+        "{} OMML mismatch(es):\n{}\n(skips: {})",
+        mismatches.len(),
+        mismatches.join("\n"),
+        skipped.join("; ")
+    );
+    eprintln!(
+        "omml goldens: {pass} pass, {} skipped (math feature off or unsupported)",
+        skipped.len()
+    );
+}
+
+#[test]
+fn jats_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("jats.json");
+    let Ok(text) = fs::read_to_string(&path) else {
+        eprintln!(
+            "jats.json not in the corpus pin yet — the family activates at the next pin bump; skipping"
+        );
+        return;
+    };
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&text).expect("valid fixture JSON");
+
+    let mut pass = 0;
+    let mut skipped: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for case in &cases {
+        let id = case_id(case);
+        if is_pending(case) {
+            eprintln!(
+                "SKIP (pending for {IMPLEMENTATION}): {id} — {}",
+                pending_for(case).join(", ")
+            );
+            skipped.push(id);
+            continue;
+        }
+        let input = case
+            .get("input")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        if case
+            .get("referenceRender")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+            && !asciichem::math_plurimath::math_available()
+        {
+            skipped.push(format!("{id}: reference-render row (math feature off)"));
+            continue;
+        }
+        let nodes = match asciichem::parse_nodes(input) {
+            Ok(nodes) => nodes,
+            Err(error) => {
+                failures.push(format!("{id}: parse failed for {input:?}: {error}"));
+                continue;
+            }
+        };
+        let xml = match asciichem::jats::render_formula(&nodes) {
+            Ok(xml) => xml,
+            Err(error) => {
+                failures.push(format!("{id}: render failed for {input:?}: {error}"));
+                continue;
+            }
+        };
+        // The whole rendering is one well-formed XML element.
+        if let Err(error) = leptris::Document::parse(xml.as_bytes()) {
+            failures.push(format!("{id}: not well-formed XML ({error}): {xml:?}"));
+        }
+        let mut ok = true;
+        if let Some(golden) = case.get("jats").and_then(|value| value.as_str()) {
+            if xml != golden {
+                ok = false;
+                failures.push(format!(
+                    "{id}: JATS mismatch for {input:?}\n--- golden\n{golden}\n--- actual\n{xml}"
+                ));
+            }
+        }
+        for fragment in string_list(case, "jatsIncludes") {
+            if !xml.contains(&fragment) {
+                ok = false;
+                failures.push(format!("{id}: output {xml:?} missing {fragment:?}"));
+            }
+        }
+        for fragment in string_list(case, "jatsOmits") {
+            if xml.contains(&fragment) {
+                ok = false;
+                failures.push(format!(
+                    "{id}: output {xml:?} unexpectedly contains {fragment:?}"
+                ));
+            }
+        }
+        if ok {
+            pass += 1;
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "{} jats mismatch(es):\n{}\n(skips: {})",
+        failures.len(),
+        failures.join("\n"),
+        skipped.join("; ")
+    );
+    eprintln!("jats: {pass} pass, {} skipped", skipped.len());
+}
