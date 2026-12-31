@@ -243,11 +243,11 @@ fn skips_a_source_level_failure_instead_of_poisoning_the_fan_out() {
             })
         });
     });
-    let substance = registry
-        .resolve(
+    let results = registry
+        .resolve_all(
             "aspirin",
             "name",
-            None,
+            Some(&["spec_failing", "pubchem"]),
             &RecordedFetch {
                 body: Some(fixture("pubchem/aspirin.json")),
             },
@@ -255,12 +255,163 @@ fn skips_a_source_level_failure_instead_of_poisoning_the_fan_out() {
             false,
             None,
         )
-        .expect("the failure isolates")
+        .expect("the failure isolates");
+    let sources: Vec<&str> = results
+        .iter()
+        .map(|substance| substance.provenance().expect("provenance").source.as_str())
+        .collect();
+    assert_eq!(sources, vec!["pubchem"]);
+}
+
+#[test]
+fn resolve_short_circuits_on_the_first_answering_source() {
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingSource {
+        name: &'static str,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Adapter for RecordingSource {
+        fn source_name(&self) -> &'static str {
+            self.name
+        }
+
+        fn supported_conventions(&self) -> &'static [&'static str] {
+            &["cas"]
+        }
+
+        fn fetch_record(
+            &self,
+            value: &str,
+            convention: &str,
+            _fetch: &dyn Fetch,
+            now: Option<&str>,
+        ) -> Result<Option<Substance>, ResolverError> {
+            self.calls.lock().expect("calls lock").push(self.name);
+            Ok(Some(Substance {
+                preferred_name: None,
+                synonyms: Vec::new(),
+                formula: None,
+                molecular_weight: None,
+                identifiers: vec![Identifier {
+                    value: value.to_string(),
+                    convention: convention.to_string(),
+                    provenance: Some(self.default_provenance(now)),
+                }],
+                properties: Vec::new(),
+                structure: None,
+            }))
+        }
+    }
+
+    let calls: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = Registry::shipped();
+    for name in ["spec_first", "spec_never_called"] {
+        let calls = Arc::clone(&calls);
+        registry.register(name, move || {
+            Box::new(RecordingSource {
+                name,
+                calls: Arc::clone(&calls),
+            })
+        });
+    }
+    let substance = registry
+        .resolve(
+            "50-78-2",
+            "cas",
+            Some(&["spec_first", "spec_never_called"]),
+            &OfflineFetch,
+            &temp_cache("shortcircuit"),
+            false,
+            None,
+        )
+        .expect("resolves")
         .expect("answers");
     assert_eq!(
         substance.provenance().expect("provenance").source,
-        "pubchem"
+        "spec_first"
     );
+    assert_eq!(*calls.lock().expect("calls lock"), vec!["spec_first"]);
+}
+
+#[test]
+fn resolve_falls_through_a_failing_source_to_the_next() {
+    let registry = registry_with(|registry| {
+        registry.register("spec_failing", || {
+            Box::new(FailingSource {
+                name: "spec_failing",
+            })
+        });
+        registry.register("spec_mirror", || {
+            Box::new(FixtureSource {
+                name: "spec_mirror",
+                body: fixture("pubchem/aspirin.json"),
+            })
+        });
+    });
+    let substance = registry
+        .resolve(
+            "aspirin",
+            "name",
+            Some(&["spec_failing", "spec_mirror"]),
+            &OfflineFetch,
+            &temp_cache("fallthrough"),
+            false,
+            None,
+        )
+        .expect("resolves")
+        .expect("answers");
+    assert_eq!(
+        substance.provenance().expect("provenance").source,
+        "spec_mirror"
+    );
+}
+
+#[test]
+fn shipped_sources_keep_the_pinned_precedence() {
+    let registry = Registry::shipped();
+    assert_eq!(
+        registry.source_names(),
+        vec![
+            "pubchem",
+            "opsin",
+            "common_chemistry",
+            "wikidata",
+            "chebi",
+            "chembl"
+        ]
+    );
+}
+
+#[test]
+fn extension_sources_follow_the_shipped_precedence() {
+    let registry = registry_with(|registry| {
+        registry.register("spec_mirror", || {
+            Box::new(FixtureSource {
+                name: "spec_mirror",
+                body: fixture("pubchem/aspirin.json"),
+            })
+        });
+    });
+    let results = registry
+        .resolve_all(
+            "aspirin",
+            "name",
+            None,
+            &RecordedFetch {
+                body: Some(fixture("pubchem/aspirin.json")),
+            },
+            &temp_cache("order"),
+            false,
+            None,
+        )
+        .expect("resolves");
+    let sources: Vec<&str> = results
+        .iter()
+        .map(|substance| substance.provenance().expect("provenance").source.as_str())
+        .collect();
+    assert_eq!(sources, vec!["pubchem", "spec_mirror"]);
 }
 
 #[test]
@@ -444,7 +595,7 @@ fn raises_an_actionable_error_for_unknown_sources() {
             assert!(message.contains("unknown resolver source"), "{message}");
             assert!(message.contains("\"nope\""), "{message}");
             assert!(
-                message.contains("common_chemistry, opsin, pubchem"),
+                message.contains("chebi, chembl, common_chemistry, opsin, pubchem, wikidata"),
                 "{message}"
             );
         }

@@ -1054,6 +1054,9 @@ fn replay_adapter(case: &serde_json::Value) -> Box<dyn asciichem::resolver::Adap
         }),
         "pubchem" => Box::new(asciichem::resolver::pubchem::PubChem),
         "opsin" => Box::new(asciichem::resolver::opsin::Opsin),
+        "wikidata" => Box::new(asciichem::resolver::wikidata::Wikidata),
+        "chebi" => Box::new(asciichem::resolver::chebi::Chebi),
+        "chembl" => Box::new(asciichem::resolver::chembl::Chembl),
         other => panic!("unknown resolver fixture source: {other}"),
     }
 }
@@ -1098,7 +1101,7 @@ fn resolver_replay_contract() {
         return;
     };
     assert!(
-        cases.len() >= 6,
+        cases.len() >= 9,
         "expected the resolver family, got {} cases",
         cases.len()
     );
@@ -1353,7 +1356,7 @@ fn citation_golden_contract() {
         return;
     };
     assert!(
-        cases.len() >= 4,
+        cases.len() >= 7,
         "expected the citation family, got {} cases",
         cases.len()
     );
@@ -1393,10 +1396,14 @@ fn citation_golden_contract() {
             .expect("bibitem golden");
         match asciichem::citation::to_xml(&substance) {
             Ok(xml) if xml == golden => {
-                let order = child_element_order(&xml);
-                let expected_order = string_list(case, "ordering");
-                if order != expected_order {
-                    failures.push(format!("{id}: child order {order:?} != {expected_order:?}"));
+                // The documented child-element order is pinned only on
+                // the cases that carry an `ordering` list.
+                if case.get("ordering").is_some() {
+                    let order = child_element_order(&xml);
+                    let expected_order = string_list(case, "ordering");
+                    if order != expected_order {
+                        failures.push(format!("{id}: child order {order:?} != {expected_order:?}"));
+                    }
                 }
             }
             Ok(xml) => failures.push(format!(
@@ -1404,6 +1411,25 @@ fn citation_golden_contract() {
                  --- golden\n{golden}\n--- actual\n{xml}"
             )),
             Err(error) => failures.push(format!("{id}: to_xml failed: {error}")),
+        }
+        // The format writers (#349): the bibtex/csl/ris goldens are
+        // pinned on every case that carries them.
+        for (column, actual) in [
+            ("bibtex", asciichem::citation::to_bibtex(&substance)),
+            ("csl", asciichem::citation::to_csl_json(&substance)),
+            ("ris", asciichem::citation::to_ris(&substance)),
+        ] {
+            let Some(expected) = case.get(column).and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            match actual {
+                Ok(actual) if actual == expected => {}
+                Ok(actual) => failures.push(format!(
+                    "{id}: {column} bytes differ from the golden (byte-equal, no trailing newline)\n\
+                     --- golden\n{expected}\n--- actual\n{actual}"
+                )),
+                Err(error) => failures.push(format!("{id}: {column} failed: {error}")),
+            }
         }
     }
     eprintln!(

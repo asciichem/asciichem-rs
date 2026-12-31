@@ -153,6 +153,31 @@ through ureq's body limit. The on-disk resolution cache applies the same
 ceiling: an oversized entry reads as a miss and an oversized substance is not
 written.
 
+## Resolver and citation
+
+The resolver (`resolver::Registry`) turns identifiers into substance records
+across six shipped sources, each stamped with per-identifier provenance and
+its required attribution: PubChem (default), OPSIN (IUPAC name derivation),
+CAS Common Chemistry (CC BY-NC 4.0, default-on per the maintainer decision of
+2026-11-11), Wikidata (CC0 1.0), ChEBI (CC BY 4.0), and ChEMBL (CC BY-SA
+3.0). `Registry::resolve` stops at the first answering source in the pinned
+precedence (pubchem, opsin, common_chemistry, wikidata, chebi, chembl, then
+registered extension sources) and falls through a source-level failure;
+`Registry::resolve_all` fans out with per-source failure isolation;
+`Registry::resolve_checked` cross-checks InChIKeys. Callers that must stay
+NC/SA-free limit sources explicitly (`sources`).
+
+Keyed lookups: `wikidata` (name/cas/inchi/inchikey/smiles), `chebi`
+(name/cas/inchi/inchikey/smiles), `chembl` (name/inchi/inchikey/smiles).
+
+The citation layer (`citation`) emits one dataset-type bibitem per
+(substance, source): `citation::to_xml` (Relaton XML, built and serialized
+through leptris) plus the format writers `citation::to_bibtex`,
+`citation::to_csl_json`, and `citation::to_ris`; `citation::write(substance,
+format)` dispatches `relaton` (default), `bibtex`, `csl`, and `ris`. The CLI
+exposes them via `asciichem cite --format|-t relaton|bibtex|csl|ris` and the
+new sources via `asciichem resolve --source chebi` (etc.).
+
 ## Quantitative tools
 
 Three calculations on the semantic model (issue

@@ -199,7 +199,14 @@ mod tests {
         let registry = Registry::shipped();
         assert_eq!(
             registry.source_names(),
-            vec!["pubchem", "opsin", "common_chemistry"]
+            vec![
+                "pubchem",
+                "opsin",
+                "common_chemistry",
+                "wikidata",
+                "chebi",
+                "chembl"
+            ]
         );
         let adapter = registry.adapter("pubchem").expect("registered");
         assert_eq!(adapter.source_name(), "pubchem");

@@ -1,19 +1,21 @@
 //! Resolution turns identifiers into substance records (TODO.v2 07
 //! Layer 2; TODO.impl 38; TODO.v2/17 phase 1 slice 5): PubChem
-//! (default), OPSIN name-to-structure, CAS Common Chemistry —
-//! multi-source by design. Every answering source produces its own
-//! record with provenance, because the citation track (TODO.v2 08)
-//! emits one bibitem per (substance, source) the user chooses to
-//! cite.
+//! (default), OPSIN name-to-structure, CAS Common Chemistry, and the
+//! additional registries Wikidata (CC0 1.0), ChEBI (CC BY 4.0), and
+//! ChEMBL (CC BY-SA 3.0) — multi-source by design. Every answering
+//! source produces its own record with provenance, because the
+//! citation track (TODO.v2 08) emits one bibitem per (substance,
+//! source) the user chooses to cite.
 //!
 //! Sources are adapters ([`adapter::Adapter`]) registered in a
 //! [`Registry`]. The Ruby module-level registry maps to an explicit
-//! registry value: [`Registry::shipped()`] gives the three built-in
-//! sources in registration order (pubchem, opsin, common_chemistry —
-//! Common Chemistry is CC BY-NC 4.0 and default-on per the maintainer
-//! decision of 2026-11-11; callers that need NC-free resolution limit
-//! sources explicitly), [`Registry::register`] adds opt-in sources,
-//! and the `sources` argument narrows a call to a named subset.
+//! registry value: [`Registry::shipped()`] gives the six built-in
+//! sources in resolution order (pubchem, opsin, common_chemistry,
+//! wikidata, chebi, chembl — Common Chemistry is CC BY-NC 4.0 and
+//! default-on per the maintainer decision of 2026-11-11; callers that
+//! need NC/SA-free resolution limit sources explicitly),
+//! [`Registry::register`] adds opt-in sources, and the `sources`
+//! argument narrows a call to a named subset.
 //!
 //! Failure posture: a source-level failure (HTTP error, rejected
 //! request, malformed payload) skips that source — one dead or
@@ -32,10 +34,13 @@
 
 pub mod adapter;
 pub mod cache;
+pub mod chebi;
+pub mod chembl;
 pub mod common_chemistry;
 pub mod opsin;
 pub mod pubchem;
 pub mod substance;
+pub mod wikidata;
 
 pub(crate) mod timestamp;
 
@@ -75,6 +80,19 @@ impl std::error::Error for ResolverError {}
 /// build time, exactly as the Ruby registry's `adapter_class.new` does.
 type Factory = Arc<dyn Fn() -> Box<dyn Adapter> + Send + Sync>;
 
+/// The shipped sources' precedence: PubChem first (the default
+/// source), then OPSIN, Common Chemistry, and the additional
+/// registries. Shipped resolution order is pinned here; other
+/// registered sources follow in registration order.
+const SOURCE_ORDER: [&str; 6] = [
+    "pubchem",
+    "opsin",
+    "common_chemistry",
+    "wikidata",
+    "chebi",
+    "chembl",
+];
+
 /// The source registry: registration order, `sources:` limiting,
 /// extension registration.
 #[derive(Clone)]
@@ -89,9 +107,11 @@ impl Default for Registry {
 }
 
 impl Registry {
-    /// The three built-in sources in registration order: pubchem,
-    /// opsin, common_chemistry. Common Chemistry is CC BY-NC 4.0 and
-    /// default-on per the maintainer decision of 2026-11-11.
+    /// The six built-in sources in registration order: pubchem,
+    /// opsin, common_chemistry, wikidata, chebi, chembl. Common
+    /// Chemistry is CC BY-NC 4.0 and default-on per the maintainer
+    /// decision of 2026-11-11; Wikidata is CC0 1.0, ChEBI CC BY 4.0,
+    /// and ChEMBL CC BY-SA 3.0.
     pub fn shipped() -> Self {
         Registry {
             adapters: vec![
@@ -108,6 +128,18 @@ impl Registry {
                     Arc::new(|| -> Box<dyn Adapter> {
                         Box::new(common_chemistry::CommonChemistry::new())
                     }),
+                ),
+                (
+                    "wikidata".to_string(),
+                    Arc::new(|| -> Box<dyn Adapter> { Box::new(wikidata::Wikidata) }),
+                ),
+                (
+                    "chebi".to_string(),
+                    Arc::new(|| -> Box<dyn Adapter> { Box::new(chebi::Chebi) }),
+                ),
+                (
+                    "chembl".to_string(),
+                    Arc::new(|| -> Box<dyn Adapter> { Box::new(chembl::Chembl) }),
                 ),
             ],
         }
@@ -141,6 +173,43 @@ impl Registry {
             .collect()
     }
 
+    /// The registered sources in resolution order: the shipped
+    /// precedence ([`SOURCE_ORDER`]) first, then every other
+    /// registered source in registration order (the Ruby
+    /// `ordered_sources` semantics).
+    fn ordered_adapters(&self) -> Vec<&(String, Factory)> {
+        let mut ordered: Vec<&(String, Factory)> = SOURCE_ORDER
+            .iter()
+            .filter_map(|name| self.adapters.iter().find(|(existing, _)| existing == name))
+            .collect();
+        for entry in &self.adapters {
+            if !SOURCE_ORDER.contains(&entry.0.as_str()) {
+                ordered.push(entry);
+            }
+        }
+        ordered
+    }
+
+    /// Builds the selected adapters: the named subset in the caller's
+    /// order (unknown names error), or every registered source in
+    /// resolution order.
+    fn selected_adapters(
+        &self,
+        sources: Option<&[&str]>,
+    ) -> Result<Vec<Box<dyn Adapter>>, ResolverError> {
+        match sources {
+            Some(names) => names
+                .iter()
+                .map(|name| self.adapter(name))
+                .collect::<Result<Vec<_>, _>>(),
+            None => Ok(self
+                .ordered_adapters()
+                .into_iter()
+                .map(|(_, factory)| factory())
+                .collect()),
+        }
+    }
+
     /// Builds the adapter registered under `name`. Unknown names are
     /// actionable errors listing what IS registered — never silent.
     pub fn adapter(&self, name: &str) -> Result<Box<dyn Adapter>, ResolverError> {
@@ -161,10 +230,11 @@ impl Registry {
 
     /// Resolves against every registered source (or the selected
     /// subset), returning one Substance per source that answers (None
-    /// entries dropped). Sources answer in registration order. A
-    /// source-level failure skips that source — one dead or key-gated
-    /// endpoint must not poison the others; callers see what answered.
-    /// An unknown name in `sources` is an error, not a skip. `now` is
+    /// entries dropped). Sources answer in resolution order (the
+    /// shipped precedence, then registration order). A source-level
+    /// failure skips that source — one dead or key-gated endpoint
+    /// must not poison the others; callers see what answered. An
+    /// unknown name in `sources` is an error, not a skip. `now` is
     /// the injectable clock the records' provenance stamps (`None` =
     /// the system clock; replayed fixtures pin the instant).
     #[allow(clippy::too_many_arguments)]
@@ -178,13 +248,7 @@ impl Registry {
         refresh: bool,
         now: Option<&str>,
     ) -> Result<Vec<Substance>, ResolverError> {
-        let selected: Vec<Box<dyn Adapter>> = match sources {
-            Some(names) => names
-                .iter()
-                .map(|name| self.adapter(name))
-                .collect::<Result<Vec<_>, _>>()?,
-            None => self.adapters.iter().map(|(_, factory)| factory()).collect(),
-        };
+        let selected = self.selected_adapters(sources)?;
         let mut answered = Vec::new();
         for adapter in selected {
             if !adapter.supports(convention) {
@@ -202,7 +266,10 @@ impl Registry {
         Ok(answered)
     }
 
-    /// First answering source wins.
+    /// First answering source wins, in resolution order: stops at the
+    /// first hit so a single-source lookup does not query every other
+    /// registered source. A source-level failure still falls through
+    /// to the next source.
     #[allow(clippy::too_many_arguments)]
     pub fn resolve(
         &self,
@@ -214,10 +281,19 @@ impl Registry {
         refresh: bool,
         now: Option<&str>,
     ) -> Result<Option<Substance>, ResolverError> {
-        Ok(self
-            .resolve_all(value, convention, sources, fetch, cache, refresh, now)?
-            .into_iter()
-            .next())
+        let selected = self.selected_adapters(sources)?;
+        for adapter in selected {
+            if !adapter.supports(convention) {
+                continue;
+            }
+            match adapter.resolve(value, convention, fetch, cache, refresh, now) {
+                Ok(Some(substance)) => return Ok(Some(substance)),
+                Ok(None) => {}
+                Err(ResolverError::Source(_)) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        Ok(None)
     }
 
     /// Cross-check mode (the Ruby `resolve!`): all sources must agree
