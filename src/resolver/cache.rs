@@ -96,6 +96,11 @@ impl Cache {
     /// entry, or an unreadable/malformed entry (all degrade to a miss).
     pub fn read(&self, key: &str) -> Option<Substance> {
         let path = self.dir.join(format!("{key}.json"));
+        // The cache respects the response ceiling (issue #144): an
+        // oversized entry reads as a miss without being loaded.
+        if std::fs::metadata(&path).ok()?.len() > crate::MAX_RESPONSE_BYTES as u64 {
+            return None;
+        }
         let text = std::fs::read_to_string(path).ok()?;
         let entry: Entry = serde_json::from_str(&text).ok()?;
         let cached_at = timestamp::parse_utc(&entry.cached_at)?;
@@ -117,6 +122,9 @@ impl Cache {
             substance: substance.to_wire(),
         };
         if let Ok(text) = serde_json::to_string_pretty(&entry) {
+            if text.len() > crate::MAX_RESPONSE_BYTES {
+                return;
+            }
             let _ = std::fs::create_dir_all(&self.dir);
             let _ = std::fs::write(self.dir.join(format!("{key}.json")), text);
         }
@@ -187,6 +195,28 @@ mod tests {
             Some("2-acetyloxybenzoic acid")
         );
         assert_eq!(cached.molecular_weight, Some(180.16));
+    }
+
+    #[test]
+    fn treats_an_oversized_cache_file_as_a_miss() {
+        let cache = temp_cache("oversized-file");
+        let key = cache.key_for("pubchem", "name", "water");
+        std::fs::create_dir_all(cache.dir()).expect("cache dir");
+        let oversized = vec![b' '; crate::MAX_RESPONSE_BYTES + 1];
+        std::fs::write(cache.dir().join(format!("{key}.json")), oversized).expect("write");
+        assert_eq!(cache.read(&key), None);
+    }
+
+    #[test]
+    fn skips_writing_an_entry_over_the_ceiling() {
+        let cache = temp_cache("oversized-write");
+        let key = cache.key_for("pubchem", "name", "huge");
+        let huge = Substance {
+            preferred_name: Some("x".repeat(crate::MAX_RESPONSE_BYTES + 1)),
+            ..substance("BSYNRYMUTXBXSQ-UHFFFAOYSA-N")
+        };
+        cache.write(&key, &huge);
+        assert!(!cache.dir().join(format!("{key}.json")).exists());
     }
 
     #[test]

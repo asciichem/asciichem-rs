@@ -124,6 +124,13 @@ impl ParseError {
 pub const MAX_INPUT_BYTES: usize = 1_048_576;
 pub const MAX_NESTING_DEPTH: usize = 32;
 
+/// 1 MiB ceiling on any resolver HTTP response body (and the cache
+/// entries written from one) — the same ceiling as the parser input
+/// (issue #144).
+pub const MAX_RESPONSE_BYTES: usize = 1_048_576;
+/// Resolver HTTP redirect hops (HTTPS only, issue #144).
+pub const MAX_REDIRECTS: usize = 3;
+
 const LIMIT_EXCEEDED_PREFIX: &str = "input limit exceeded: ";
 
 /// The deepest bracket nesting in `source` (quoted text and backtick

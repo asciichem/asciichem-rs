@@ -9,7 +9,9 @@
 //! recorded fixtures — the same seam as the Ruby specs' injected
 //! fetch Structs. [`NetFetch`] is the live default: minimal stdlib
 //! HTTP over ureq with rustls (the maintainer-vetted dependency),
-//! 5s connect / 10s read timeouts, at most three redirects — the
+//! HTTPS only, 5s connect / 10s read timeouts, at most
+//! [`crate::MAX_REDIRECTS`] redirects, and a
+//! [`crate::MAX_RESPONSE_BYTES`] response ceiling (issue #144) — the
 //! Ruby `NetFetch` posture.
 
 use crate::resolver::cache::Cache;
@@ -36,7 +38,7 @@ impl Default for NetFetch {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(5)))
             .timeout_per_read(Some(Duration::from_secs(10)))
-            .max_redirects(3)
+            .max_redirects(crate::MAX_REDIRECTS as u32)
             .build();
         NetFetch {
             agent: ureq::Agent::new_with_config(config),
@@ -46,6 +48,11 @@ impl Default for NetFetch {
 
 impl Fetch for NetFetch {
     fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Option<String>, ResolverError> {
+        if !url.starts_with("https://") {
+            return Err(ResolverError::Source(format!(
+                "resolver URLs must be https: {url}"
+            )));
+        }
         let mut request = self
             .agent
             .get(url)
@@ -56,9 +63,17 @@ impl Fetch for NetFetch {
         match request.call() {
             Ok(mut response) => response
                 .body_mut()
+                .with_config()
+                .limit(crate::MAX_RESPONSE_BYTES as u64)
                 .read_to_string()
                 .map(Some)
-                .map_err(|error| ResolverError::Source(error.to_string())),
+                .map_err(|error| match error {
+                    ureq::Error::BodyExceedsLimit(_) => ResolverError::Source(format!(
+                        "resolver response exceeds the {}-byte limit",
+                        crate::MAX_RESPONSE_BYTES
+                    )),
+                    other => ResolverError::Source(other.to_string()),
+                }),
             Err(ureq::Error::StatusCode(404)) => Ok(None),
             Err(ureq::Error::StatusCode(code)) => Err(ResolverError::Source(format!(
                 "HTTP {code}: {}",
@@ -266,6 +281,17 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn net_fetch_rejects_non_https_before_any_request() {
+        let error = NetFetch::default()
+            .get("http://example.com/x", &[])
+            .expect_err("non-https URLs are rejected");
+        assert!(
+            error.to_string().contains("must be https"),
+            "unexpected error: {error}"
+        );
+    }
 
     #[test]
     fn cgi_escape_matches_the_ruby_table() {

@@ -128,10 +128,19 @@ Untrusted input is capped before the parser runs (issue #144):
 |---|---|---|
 | input size | 1 MiB | `MAX_INPUT_BYTES` |
 | bracket nesting depth | 32 | `MAX_NESTING_DEPTH` |
+| resolver response size | 1 MiB | `MAX_RESPONSE_BYTES` |
+| resolver redirects | 3 | `MAX_REDIRECTS` |
 
 A violation is a `ParseError` with `is_limit()` true and the message
 `input limit exceeded: ...`. The nesting scan skips quoted text and backtick
 math; SMILES and molfile inputs are size-capped only.
+
+The resolver transport (`resolver::adapter::NetFetch`, ureq with rustls) is
+HTTPS-only, follows at most `MAX_REDIRECTS` redirect hops, uses 5 s connect /
+10 s read timeouts, and refuses any response body over `MAX_RESPONSE_BYTES`
+through ureq's body limit. The on-disk resolution cache applies the same
+ceiling: an oversized entry reads as a miss and an oversized substance is not
+written.
 
 ## Development
 
