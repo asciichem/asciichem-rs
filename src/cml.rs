@@ -251,7 +251,7 @@ fn child_element(
 
 /// Atom-attribute channel: model field name → wire attribute name
 /// (without the `aci:` prefix), in wire order.
-const ATOM_FIELDS: [(&str, &str); 6] = [
+const ATOM_FIELDS: [(&str, &str); 7] = [
     ("atomic_number", "atomicNumber"),
     ("oxidation_state", "oxidationState"),
     ("lone_pairs", "lonePairs"),
@@ -260,6 +260,8 @@ const ATOM_FIELDS: [(&str, &str); 6] = [
     // The SMILES parity mark rides as stored TH1/TH2 (the wire
     // carries the mark, not derived R/S).
     ("chirality", "atomParity"),
+    // The reaction atom-map number (`[C:1]` / `@map(1)`).
+    ("atom_map", "atomMap"),
 ];
 
 /// Top-level channel element names.
@@ -849,6 +851,7 @@ impl<'a> MoleculeWalker<'a> {
                 atom.radical_electrons.map(|count| count.to_string()),
                 atom.ring_closures.clone(),
                 atom.chirality.clone(),
+                atom.atom_map.clone(),
             ],
         });
         self.last_atom = self.atoms.last().map(|atom| atom.id.clone());
@@ -1257,6 +1260,9 @@ fn read_atom(element: &XNode) -> Result<RestoredAtom, CmlError> {
                 .map(str::to_string),
             chirality: element
                 .attr_ns(ACI_NAMESPACE, "atomParity")
+                .map(str::to_string),
+            atom_map: element
+                .attr_ns(ACI_NAMESPACE, "atomMap")
                 .map(str::to_string),
             ..Atom::default()
         },

@@ -275,6 +275,8 @@ pub struct Atom {
     pub hydrogens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chirality: Option<String>,
+    #[serde(rename = "atomMap", skip_serializing_if = "Option::is_none")]
+    pub atom_map: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -594,6 +596,7 @@ fn atom_to_wire(atom: &model::Atom) -> Atom {
         aromatic: atom.aromatic,
         hydrogens: atom.hydrogens,
         chirality: atom.chirality.clone(),
+        atom_map: atom.atom_map.clone(),
     }
 }
 
@@ -858,6 +861,7 @@ pub fn node_from_wire(wire: &WireNode) -> Result<Node> {
             aromatic: atom.aromatic,
             hydrogens: atom.hydrogens,
             chirality: atom.chirality.clone(),
+            atom_map: atom.atom_map.clone(),
             atom_title: None,
             // Coordinates are model-only render data; the wire form
             // carries none.
@@ -931,6 +935,7 @@ pub fn node_from_wire(wire: &WireNode) -> Result<Node> {
                     aromatic: atom.aromatic,
                     hydrogens: atom.hydrogens,
                     chirality: atom.chirality.clone(),
+                    atom_map: atom.atom_map.clone(),
                     atom_title: None,
                     x2: None,
                     y2: None,

@@ -17,11 +17,13 @@
 //! and the mhchem LaTeX renderer (`latex`) matching the reference's
 //! formatter output, and the canonical wire JSON (`wire`)
 //! field-for-field with the shared v1 schemas. The structure
-//! interchange layer (`structure`, `smiles`, `molfile`, `perception`)
-//! ingests and emits SMILES and molfile V2000 with the shared
+//! interchange layer (`structure`, `smiles`, `molfile`, `sdf`, `xyz`,
+//! `perception`) ingests and emits SMILES, reaction SMILES, SMARTS,
+//! molfile V2000, multi-record SDF, and XYZ coordinates with the shared
 //! perception semantics (implicit hydrogens, Hückel aromatic rings,
-//! stereo carry-through), gated by the corpus's SMILES, molfile, and
-//! perception families. The identity layer (`identity`) derives
+//! stereo carry-through, reaction atom maps), gated by the corpus's
+//! SMILES, molfile, perception, and structure-interchange families.
+//! The identity layer (`identity`) derives
 //! InChI/AuxInfo/InChIKey in-process through the chemomer dependency,
 //! and the reaction-identity layer (`rinchi`) derives and decodes the
 //! RInChI reaction identifiers through the same engine — RXNfile/RDfile
@@ -82,12 +84,14 @@ pub mod perception;
 pub mod quantities;
 pub mod resolver;
 pub mod rinchi;
+pub mod sdf;
 pub mod smiles;
 pub mod spectrum_plot;
 pub mod structure;
 pub mod svg;
 pub mod value;
 pub mod wire;
+pub mod xyz;
 
 use parsanol::portable::grammar::Grammar;
 use parsanol::{AstArena, PargArtifact, PortableParser};

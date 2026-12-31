@@ -10,10 +10,19 @@
 //! Stereo carries through: `@`/`@@` tetrahedral parity is corrected
 //! against the written neighbour order, and E/Z bond directions ride
 //! the directional single bonds.
+//!
+//! Supported: chirality `@`/`@@`, E/Z bond directions `/` `\`,
+//! reaction atom maps (`[C:1]` → `Atom::atom_map`), rings, branches,
+//! and reaction SMILES (`reactants>agents>products`). SMARTS query
+//! features (wildcards `*`, `[#6]`, `[NX3]`, `!`, `&`, `|`, `~`,
+//! recursive `$(...)`) reject with an explicit `ParseError` —
+//! `parse_smarts` accepts the SMILES-compatible subset and rejects the
+//! rest; query features are never silently mis-handled as SMILES.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::model::{Atom, Molecule, Node};
+use crate::linter::periodic_table;
+use crate::model::{Atom, Conditions, Molecule, Node, Reaction};
 use crate::perception::{aromatic_rings, hydrogen_valence_sum, implicit_hydrogens};
 use crate::structure::{build_graph_strict, linearize, Edge};
 use crate::ParseError;
@@ -29,6 +38,226 @@ type Result<T> = std::result::Result<T, ParseError>;
 pub fn parse_smiles(smiles: &str) -> Result<Vec<Node>> {
     crate::check_limits(smiles, false)?;
     SmilesParser::new(smiles).parse()
+}
+
+/// Parses the SMILES-compatible SMARTS subset. Every SMILES form
+/// parses identically; a SMARTS query feature raises `ParseError`
+/// naming the feature (the v1 decision: reject explicitly, never treat
+/// a query atom as a SMILES atom).
+pub fn parse_smarts(source: &str) -> Result<Vec<Node>> {
+    crate::check_limits(source, false)?;
+    SmilesParser::new(source).parse()
+}
+
+/// Parses a reaction SMILES (`reactants>agents>products`) into a
+/// forward `Reaction`. Agents land in the reaction's above condition
+/// text as the canonical AsciiChem spelling of the agent molecules
+/// joined by the adduct connective ` . `.
+pub fn parse_reaction_smiles(source: &str) -> Result<Reaction> {
+    crate::check_limits(source, false)?;
+    let parts: Vec<&str> = source.split('>').collect();
+    if parts.len() != 3 {
+        return Err(ParseError {
+            message: format!(
+                "reaction SMILES needs two '>' separators (reactants>agents>products): {source:?}"
+            ),
+        });
+    }
+
+    let reactants = reaction_side(parts[0], "reactant")?;
+    let agents = reaction_side(parts[1], "agent")?;
+    let products = reaction_side(parts[2], "product")?;
+    if reactants.is_empty() || products.is_empty() {
+        return Err(ParseError {
+            message: format!(
+                "reaction SMILES needs at least one reactant and one product: {source:?}"
+            ),
+        });
+    }
+
+    let conditions = if agents.is_empty() {
+        None
+    } else {
+        Some(Conditions {
+            above: Some(
+                agents
+                    .iter()
+                    .map(Node::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" . "),
+            ),
+            below: None,
+        })
+    };
+    Ok(Reaction {
+        reactants,
+        products,
+        arrow: "forward".to_string(),
+        conditions,
+    })
+}
+
+fn reaction_side(segment: &str, label: &str) -> Result<Vec<Node>> {
+    let text = segment.trim();
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    SmilesParser::new(text)
+        .parse()?
+        .into_iter()
+        .map(|node| match node {
+            Node::Molecule(_) => Ok(node),
+            other => Err(ParseError {
+                message: format!(
+                    "reaction SMILES {label} {text:?} did not parse to a molecule ({})",
+                    other.diagnostic_label()
+                ),
+            }),
+        })
+        .collect()
+}
+
+/// Emits reaction SMILES for a forward `Reaction`. The above-arrow
+/// condition is read back as molecules (the agent molecules);
+/// below-arrow conditions, non-forward arrows, stoichiometric
+/// coefficients, and phase or state marks have no reaction SMILES
+/// form and raise.
+pub fn write_reaction_smiles(reaction: &Reaction) -> Result<String> {
+    if reaction.arrow != "forward" {
+        return Err(ParseError {
+            message: format!(
+                "{} arrows have no reaction SMILES form (forward only)",
+                reaction.arrow
+            ),
+        });
+    }
+    if let Some(below) = reaction
+        .conditions
+        .as_ref()
+        .and_then(|conditions| conditions.below.as_deref())
+    {
+        if !below.trim().is_empty() {
+            return Err(ParseError {
+                message: "conditions below the arrow have no reaction SMILES form".into(),
+            });
+        }
+    }
+    let agents = agent_smiles(
+        reaction
+            .conditions
+            .as_ref()
+            .and_then(|conditions| conditions.above.as_deref()),
+    )?;
+    let reactants = reaction_terms_smiles(&reaction.reactants, "reactant")?;
+    let products = reaction_terms_smiles(&reaction.products, "product")?;
+    Ok(format!("{reactants}>{agents}>{products}"))
+}
+
+/// Emits reaction SMILES for a parsed document: exactly one reaction
+/// node. Mirrors the reference's formula wrapper acceptance.
+pub fn write_reaction_smiles_for_nodes(nodes: &[Node]) -> Result<String> {
+    if nodes.len() != 1 {
+        return Err(ParseError {
+            message: "formula is not a single reaction".into(),
+        });
+    }
+    match &nodes[0] {
+        Node::Reaction(reaction) => write_reaction_smiles(reaction),
+        other => Err(ParseError {
+            message: format!("{} has no reaction SMILES form", other.diagnostic_label()),
+        }),
+    }
+}
+
+fn reaction_terms_smiles(terms: &[Node], label: &str) -> Result<String> {
+    let mut parts = Vec::with_capacity(terms.len());
+    for term in terms {
+        parts.push(reaction_term_smiles(term, label)?);
+    }
+    Ok(parts.join("."))
+}
+
+fn reaction_term_smiles(term: &Node, label: &str) -> Result<String> {
+    let Node::Molecule(molecule) = term else {
+        return Err(ParseError {
+            message: format!(
+                "{} has no reaction SMILES form as a {label} (molecules only)",
+                term.diagnostic_label()
+            ),
+        });
+    };
+    if molecule.stoichiometric_coefficient() != 1 {
+        return Err(ParseError {
+            message: format!(
+                "stoichiometric coefficient {} has no reaction SMILES form",
+                molecule.coefficient.as_deref().unwrap_or_default()
+            ),
+        });
+    }
+    if molecule.state.is_some()
+        || molecule.phase.is_some()
+        || molecule.stereo.is_some()
+        || molecule.coefficient.is_some()
+    {
+        return Err(ParseError {
+            message: format!(
+                "{label} {:?} carries a coefficient, stereo, phase, or state mark with no reaction SMILES form",
+                Node::Molecule(molecule.clone()).to_string()
+            ),
+        });
+    }
+    write_molecule(molecule)
+}
+
+/// The above condition text is the canonical AsciiChem text of the
+/// agent molecules joined by the adduct connective. Parse it back: a
+/// molecule is one agent, an adduct is its components.
+fn agent_smiles(above: Option<&str>) -> Result<String> {
+    let text = above.unwrap_or_default().trim();
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    let nodes = crate::parse_nodes(text).map_err(|error| ParseError {
+        message: format!("agent condition {text:?} has no reaction SMILES form ({error})"),
+    })?;
+    let mut molecules: Vec<Molecule> = Vec::new();
+    for node in &nodes {
+        condition_molecules(node, text, &mut molecules)?;
+    }
+    if molecules.is_empty() {
+        return Err(ParseError {
+            message: format!("agent condition {text:?} names no molecule"),
+        });
+    }
+    let mut parts = Vec::with_capacity(molecules.len());
+    for molecule in &molecules {
+        parts.push(reaction_term_smiles(
+            &Node::Molecule(molecule.clone()),
+            "agent",
+        )?);
+    }
+    Ok(parts.join("."))
+}
+
+fn condition_molecules(node: &Node, text: &str, out: &mut Vec<Molecule>) -> Result<()> {
+    match node {
+        Node::Molecule(molecule) => {
+            out.push(molecule.clone());
+            Ok(())
+        }
+        Node::Adduct(adduct) => {
+            for component in &adduct.components {
+                condition_molecules(&Node::Molecule(component.clone()), text, out)?;
+            }
+            Ok(())
+        }
+        other => Err(ParseError {
+            message: format!(
+                "agent condition {text:?} contains {}, which has no reaction SMILES form",
+                other.diagnostic_label()
+            ),
+        }),
+    }
 }
 
 struct SmilesParser<'a> {
@@ -309,6 +538,14 @@ impl<'a> SmilesParser<'a> {
         if self.peek() == Some('[') {
             return self.bracket_atom();
         }
+        if self.peek() == Some('*') {
+            return Err(ParseError {
+                message: format!(
+                    "SMARTS query feature '*' (wildcard atom) is not supported at position {} in {:?}",
+                    self.pos, self.source
+                ),
+            });
+        }
 
         let two: String = self.chars[self.pos..(self.pos + 2).min(self.chars.len())]
             .iter()
@@ -354,7 +591,17 @@ impl<'a> SmilesParser<'a> {
         let chirality = self.read_chirality();
         let hydrogens = self.hcount();
         let charge = self.bracket_charge();
-        self.skip_class();
+        let atom_map = self.read_atom_map()?;
+        if let Some(found) = self.peek() {
+            if found != ']' {
+                return Err(ParseError {
+                    message: format!(
+                        "SMARTS query feature {found:?} in bracket atom is not supported at position {} in {:?}",
+                        self.pos, self.source
+                    ),
+                });
+            }
+        }
         self.expect(']')?;
         Ok(Atom {
             element: capitalize(&symbol),
@@ -367,6 +614,7 @@ impl<'a> SmilesParser<'a> {
                 .is_some_and(|c| c.is_ascii_lowercase())
                 .then_some(true),
             hydrogens,
+            atom_map,
             ..Atom::default()
         })
     }
@@ -385,15 +633,36 @@ impl<'a> SmilesParser<'a> {
                 Ok(ch.to_string())
             }
             Some(ch) if ch.is_ascii_uppercase() => {
+                let start = self.pos;
                 let mut symbol = ch.to_string();
                 if let Some(next) = self.chars.get(self.pos + 1) {
                     if next.is_ascii_lowercase() {
                         symbol.push(*next);
                     }
                 }
+                if !periodic_table::known(&symbol) {
+                    return Err(ParseError {
+                        message: format!(
+                            "SMARTS query feature or unknown element {symbol:?} in bracket atom is not supported at position {start} in {:?}",
+                            self.source
+                        ),
+                    });
+                }
                 self.pos += symbol.chars().count();
                 Ok(symbol)
             }
+            Some(ch) if "#*!&|~;,$".contains(ch) => Err(ParseError {
+                message: format!(
+                    "SMARTS query feature {ch:?} in bracket atom is not supported at position {} in {:?}",
+                    self.pos, self.source
+                ),
+            }),
+            Some(ch) if ch.is_ascii_lowercase() => Err(ParseError {
+                message: format!(
+                    "SMARTS query feature {ch:?} in bracket atom is not supported at position {} in {:?}",
+                    self.pos, self.source
+                ),
+            }),
             other => Err(ParseError {
                 message: format!(
                     "expected an element symbol at position {} in {:?} (found {other:?})",
@@ -449,12 +718,23 @@ impl<'a> SmilesParser<'a> {
         }
     }
 
-    fn skip_class(&mut self) {
+    // `:n` — the reaction atom-map number (the SMILES atom class),
+    // carried on the model's `Atom::atom_map` and spelled `@map(n)` in
+    // the canonical AsciiChem text.
+    fn read_atom_map(&mut self) -> Result<Option<String>> {
         if self.peek() != Some(':') {
-            return;
+            return Ok(None);
         }
         self.pos += 1;
-        self.digits();
+        match self.digits() {
+            Some(map) => Ok(Some(map)),
+            None => Err(ParseError {
+                message: format!(
+                    "expected an atom-map number after ':' at position {} in {:?}",
+                    self.pos, self.source
+                ),
+            }),
+        }
     }
 
     // Returns (kind, direction): `/` and `\` are DIRECTIONAL SINGLE
@@ -489,6 +769,12 @@ impl<'a> SmilesParser<'a> {
                 self.pos += 1;
                 Ok(("aromatic".to_string(), None))
             }
+            Some('~') => Err(ParseError {
+                message: format!(
+                    "SMARTS query feature '~' (any bond) is not supported at position {} in {:?}",
+                    self.pos, self.source
+                ),
+            }),
             other => Err(ParseError {
                 message: format!(
                     "expected a bond or atom at position {} in {:?} (found {other:?})",
@@ -543,7 +829,14 @@ impl<'a> SmilesParser<'a> {
     fn bond_start(&self) -> bool {
         matches!(
             self.peek(),
-            Some('-') | Some('=') | Some('#') | Some('$') | Some(':') | Some('/') | Some('\\')
+            Some('-')
+                | Some('=')
+                | Some('#')
+                | Some('$')
+                | Some(':')
+                | Some('/')
+                | Some('\\')
+                | Some('~')
         )
     }
 
@@ -1000,6 +1293,7 @@ impl DeterministicWriter {
             || atom.isotope.is_some()
             || atom.hydrogens.is_some()
             || atom.chirality.is_some()
+            || atom.atom_map.is_some()
             || hetero_needs_h
             || (!WRITER_ORGANIC.contains(&atom.element.as_str()) && !lowercase)
             || (aromatic && !lowercase);
@@ -1027,6 +1321,10 @@ impl DeterministicWriter {
         }
         if let Some(charge) = &atom.charge {
             token.push_str(&charge_suffix(charge));
+        }
+        if let Some(map) = &atom.atom_map {
+            token.push(':');
+            token.push_str(map);
         }
         token.push(']');
         token

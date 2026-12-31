@@ -34,9 +34,13 @@ and the SVG renderers (`svg::render` structural with linear fallback,
 implementation's renderers over a committed reference snapshot.
 The SMILES reader/writer (`smiles::parse_smiles`/`smiles::write_smiles`)
 passes the corpus's SMILES family (parse/reject, exact round trip,
-canonical aromatic form) and the perception family (implicit hydrogens
-+ Hückel aromatic rings, declines included) identically to the
-TypeScript and Python implementations. The molfile V2000
+canonical aromatic form, the atom-map rows) and the perception family
+(implicit hydrogens + Hückel aromatic rings, declines included)
+identically to the TypeScript and Python implementations. The
+structure-interchange family (`smiles::parse_reaction_smiles`/
+`write_reaction_smiles`, `smiles::parse_smarts`, `sdf::parse_sdf`/
+`write_sdf`, `xyz::parse_xyz`/`write_xyz`) passes the corpus's
+reaction-SMILES, SMARTS, multi-record SDF, and XYZ records. The molfile V2000
 reader/writer (`molfile::parse_molfile`/`molfile::write_molfile`)
 passes the corpus's molfile family — parse/reject, atom/bond counts,
 graph-stable round trips, and the stereo-code gate (codes 1/6 →
@@ -310,6 +314,76 @@ let nodes = asciichem::parse_nodes("Zn(s) | Zn^2+(aq) || Cu^2+(aq) | Cu(s)")?; /
   (`left`/`right` molecule arrays); CML carries top-level electrons/cells
   through the `aci:` text channel and reaction electrons as atom-less
   molecules titled `electron`.
+
+## Structure interchange
+
+Reaction atom maps, reaction SMILES, SMARTS, multi-record SDF, and XYZ
+coordinate records (issue
+[asciichem-ruby#348](https://github.com/asciichem/asciichem-ruby/issues/348));
+grammar v0.13.0 adds the `@map(n)` atom annotation:
+
+```rust
+// Reaction atom maps: SMILES bracket `:n` ↔ Atom::atom_map ↔ `@map(n)`
+let mapped = asciichem::smiles::parse_smiles("[C:1]O")?;
+// atom.atom_map == Some("1"); canonical text "C@map(1)-O"
+let nodes = asciichem::parse_nodes("C@map(1)")?; // wire atomMap, CML aci:atomMap
+
+// Reaction SMILES: reactants>agents>products (agents ride the above condition)
+let reaction = asciichem::smiles::parse_reaction_smiles("[CH3:1][OH:2]>>[CH3:1]O")?;
+let written = asciichem::smiles::write_reaction_smiles(&reaction)?; // "[CH3:1][OH:2]>>[CH3:1]O"
+let text = asciichem::model::Node::Reaction(reaction).to_string();  // "C@map(1)-O@map(2) -> C@map(1)-O"
+
+// SMARTS: the SMILES-compatible subset parses; query features reject with "SMARTS"
+let _ = asciichem::smiles::parse_smarts("CC(=O)O")?;
+let error = asciichem::smiles::parse_smarts("*CC").unwrap_err();
+
+// Multi-record SDF ($$$$-delimited molblocks) and XYZ coordinate records
+let records = asciichem::sdf::parse_sdf(sdf_text)?;   // Vec<Vec<Node>>, one per record
+let sdf = asciichem::sdf::write_sdf(&records)?;        // molblocks each ended by $$$$
+let coords = asciichem::xyz::parse_xyz(xyz_text)?;     // atoms carry x2/y2/z2
+let xyz = asciichem::xyz::write_xyz(&coords, None)?;   // canonical XYZ records
+```
+
+```sh
+asciichem convert -i "CCO>O>C=O" --from reaction-smiles -t text
+asciichem convert -i "[CH3:1]O>>[CH3:1]C=O" --from smiles -t reaction-smiles
+asciichem convert -i "CC(=O)O" --from smarts -t smiles
+asciichem convert -i "*CC" --from smarts -t text    # rejects: SMARTS query feature
+asciichem convert -f records.sdf --from sdf -t smiles
+asciichem convert -f methane.xyz --from xyz -t xyz
+asciichem convert -i "CCO" --from smiles -t sdf
+```
+
+- **Atom maps**: `@map(n)` parses onto `Atom::atom_map` and renders right
+  after the fractional-coordinate annotation; it crosses the wire form as
+  `atomMap` and CML as `aci:atomMap`, and round-trips through SMILES
+  bracket atoms (`[C:1]` writes back as `[C:1]`).
+- **Reaction SMILES** (`smiles::parse_reaction_smiles` /
+  `write_reaction_smiles`): `reactants>agents>products` parses into a
+  forward `Reaction`; the agents section maps to the above-arrow condition
+  text as the canonical AsciiChem spelling of the agent molecules joined
+  by ` . `. The writer emits reaction SMILES for forward reactions with
+  molecule-only terms and raises for non-forward arrows, below-arrow
+  conditions, stoichiometric coefficients, phase or state marks, and
+  non-molecule agent conditions.
+- **SMARTS** (`smiles::parse_smarts`): accepts the SMILES-compatible
+  subset; query features (wildcards `*`, `[#6]`, `[NX3]`, `!`, `&`, `|`,
+  `,`, `;`, `$`, `~` bonds, unknown element symbols, lowercase query
+  letters) reject with an explicit `ParseError` whose message contains
+  `SMARTS` — never parsed silently as SMILES.
+- **SDF** (`sdf::parse_sdf` / `write_sdf`): `$$$$`-delimited V2000 molfile
+  records parse into one formula document per record (`Vec<Vec<Node>>`,
+  each holding one `Node::Molecule`); the writer accepts a list of formula
+  documents and emits each molblock followed by the `$$$$` delimiter line.
+- **XYZ** (`xyz::parse_xyz` / `write_xyz`): a record is an atom-count
+  line, a comment line, and one `Element x y z` line per atom; atoms carry
+  x2/y2/z2 coordinates and no bonds. The writer emits
+  `Element %.6f %.6f %.6f`, a blank comment line unless a comment is
+  given, and the origin for atoms without coordinates.
+- **CLI**: `--from smiles` auto-detects reaction SMILES (`>`), explicit
+  `--from reaction-smiles|smarts|sdf|xyz` selects the grammar, and
+  `-t reaction-smiles|sdf|xyz` emits them. Multi-record input (SDF, XYZ)
+  emits each record's rendered output in sequence.
 
 ## Development
 

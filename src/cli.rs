@@ -35,7 +35,7 @@ use crate::resolver::cache::Cache;
 use crate::resolver::{Registry, ResolverError};
 use crate::smiles;
 use crate::wire;
-use crate::{html, identity, latex, mathml, svg, ParseError};
+use crate::{html, identity, latex, mathml, sdf, svg, xyz, ParseError};
 
 /// The conventions with an offline validator (the reference
 /// `Identifiers` registry's keys) — "known" in `validate`'s status
@@ -143,7 +143,7 @@ struct ConvertArgs {
     /// Read source from a file
     #[arg(short = 'f', long)]
     file: Option<String>,
-    /// Input grammar: asciichem|smiles|molfile
+    /// Input grammar: asciichem|smiles|reaction-smiles|smarts|molfile|sdf|xyz|cif|jcamp|mhchem
     #[arg(long, default_value = "asciichem")]
     from: String,
     /// Output format
@@ -364,11 +364,23 @@ fn source_text(input: Option<&str>, file: Option<&str>) -> Result<String, Source
 
 /// One ingestion point per input grammar (TODO.v2 09): every grammar
 /// funnels into the same model, so every output format works
-/// regardless of the input language. Molfile input may be a file path.
-fn ingest(source: &str, from: &str) -> Result<Vec<Node>, ParseError> {
+/// regardless of the input language. The result is a list of formula
+/// documents — one for single-document grammars, one per record for
+/// multi-record grammars (SDF, XYZ). Molfile input may be a file path.
+fn ingest(source: &str, from: &str) -> Result<Vec<Vec<Node>>, ParseError> {
     match from {
-        "asciichem" => crate::parse_nodes(source),
-        "smiles" => smiles::parse_smiles(source),
+        "asciichem" => crate::parse_nodes(source).map(|nodes| vec![nodes]),
+        "smiles" => {
+            if source.contains('>') {
+                smiles::parse_reaction_smiles(source)
+                    .map(|reaction| vec![vec![Node::Reaction(reaction)]])
+            } else {
+                smiles::parse_smiles(source).map(|nodes| vec![nodes])
+            }
+        }
+        "reaction-smiles" | "reaction_smiles" => smiles::parse_reaction_smiles(source)
+            .map(|reaction| vec![vec![Node::Reaction(reaction)]]),
+        "smarts" => smiles::parse_smarts(source).map(|nodes| vec![nodes]),
         "molfile" => {
             let text = if Path::new(source).is_file() {
                 fs::read_to_string(source).map_err(|error| ParseError {
@@ -377,11 +389,13 @@ fn ingest(source: &str, from: &str) -> Result<Vec<Node>, ParseError> {
             } else {
                 source.to_string()
             };
-            molfile::parse_molfile(&text).map(|molecule| vec![Node::Molecule(molecule)])
+            molfile::parse_molfile(&text).map(|molecule| vec![vec![Node::Molecule(molecule)]])
         }
-        "cif" => crate::cif::parse_cif(source),
-        "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source),
-        "mhchem" => crate::mhchem::parse_mhchem(source),
+        "sdf" => sdf::parse_sdf(source),
+        "xyz" => xyz::parse_xyz(source),
+        "cif" => crate::cif::parse_cif(source).map(|nodes| vec![nodes]),
+        "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source).map(|nodes| vec![nodes]),
+        "mhchem" => crate::mhchem::parse_mhchem(source).map(|nodes| vec![nodes]),
         other => Err(ParseError {
             message: format!("unknown --from grammar: {other}"),
         }),
@@ -439,9 +453,12 @@ fn cmd_convert(args: &ConvertArgs, out: &mut dyn Write) -> Result<(), Failure> {
         }
         Err(SourceError::Io(error)) => return Err(failure(1, "Error: ", error)),
     };
-    let nodes = ingest(&source, &args.from).map_err(|error| failure(1, "Parse error: ", error))?;
-    let rendered = render(&nodes, &args.format)?;
-    emit(out, &rendered);
+    let documents =
+        ingest(&source, &args.from).map_err(|error| failure(1, "Parse error: ", error))?;
+    for nodes in &documents {
+        let rendered = render(nodes, &args.format)?;
+        emit(out, &rendered);
+    }
     Ok(())
 }
 
@@ -465,7 +482,14 @@ pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
         "model-json" => wire::to_model_json(nodes).map_err(parse_family),
         "cml" => cml::to_cml(nodes).map_err(parse_family),
         "smiles" => smiles::write_smiles(nodes).map_err(parse_family),
+        "reaction-smiles" => smiles::write_reaction_smiles_for_nodes(nodes).map_err(parse_family),
         "cif" => crate::cif::write_cif(nodes).map_err(parse_family),
+        "sdf" => sdf::write_sdf_document(nodes)
+            .map(|text| text.strip_suffix('\n').unwrap_or(&text).to_string())
+            .map_err(parse_family),
+        "xyz" => xyz::write_xyz_document(nodes, None)
+            .map(|text| text.strip_suffix('\n').unwrap_or(&text).to_string())
+            .map_err(parse_family),
         "molfile" => {
             let molecule = match nodes.first() {
                 Some(Node::Molecule(molecule)) => molecule,
@@ -779,8 +803,9 @@ fn cmd_identity(args: &IdentityArgs, out: &mut dyn Write) -> Result<(), Failure>
         Err(SourceError::Missing) => String::new(),
         Err(SourceError::Io(error)) => return Err(failure(1, "Error: ", error)),
     };
-    let nodes =
+    let documents =
         ingest(&source, &args.from).map_err(|error| failure(5, "Identity error: ", error))?;
+    let nodes: Vec<Node> = documents.into_iter().flatten().collect();
     let molecules = molecules_in(&nodes);
     if molecules.len() != 1 {
         return Err(failure(

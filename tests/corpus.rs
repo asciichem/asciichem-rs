@@ -269,6 +269,18 @@ fn smiles_ingestion_contract() {
                         Err(error) => failures.push(format!("{id}: write failed: {error}")),
                     }
                 }
+                if let Some(expected) = case.get("text").and_then(|value| value.as_str()) {
+                    let rendered = nodes
+                        .iter()
+                        .map(|node| node.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if rendered != expected {
+                        failures.push(format!(
+                            "{id}: text mismatch\n  expected: {expected:?}\n  actual:   {rendered:?}"
+                        ));
+                    }
+                }
                 if let Some(canonical) = case.get("canonicalSmiles").and_then(|v| v.as_str()) {
                     match &written {
                         Ok(output) if output == canonical => {}
@@ -2297,6 +2309,271 @@ fn mhchem_import_contract() {
     assert!(
         failures.is_empty(),
         "{} mhchem mismatch(es):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+// -- structure-interchange family (corpus 0.37.0; asciichem-ruby#348) ----
+// Reaction SMILES, SMARTS, multi-record SDF, and XYZ records. A row
+// carries exactly one source-format key (reactionSmiles / smarts / sdf
+// / xyz) with the shared parses/roundTrip/errorIncludes contract.
+
+#[test]
+fn structure_interchange_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("structure-interchange.json");
+    if !path.is_file() {
+        eprintln!("structure-interchange.json not in the corpus at this pin; skipping");
+        return;
+    }
+    let text = fs::read_to_string(&path).expect("read structure-interchange.json");
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&text).expect("valid structure-interchange JSON");
+    assert!(
+        cases.len() >= 20,
+        "expected the structure-interchange family, got {} cases",
+        cases.len()
+    );
+    let render = |nodes: &[asciichem::model::Node]| -> String {
+        nodes
+            .iter()
+            .map(|node| node.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let render_records = |records: &[Vec<asciichem::model::Node>]| -> Vec<String> {
+        records.iter().map(|record| render(record)).collect()
+    };
+    let check_error =
+        |id: &str, message: &str, case: &serde_json::Value, failures: &mut Vec<String>| {
+            for fragment in string_list(case, "errorIncludes") {
+                if !message.contains(&fragment) {
+                    failures.push(format!("{id}: error {message:?} missing {fragment:?}"));
+                }
+            }
+        };
+    let text_list = |case: &serde_json::Value, key: &str| -> Option<Vec<String>> {
+        case.get(key)
+            .and_then(|value| value.as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+    };
+    let parses_flag = |case: &serde_json::Value| {
+        case.get("parses")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+    let round_trip_flag = |case: &serde_json::Value| {
+        case.get("roundTrip")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    };
+
+    let mut failures: Vec<String> = Vec::new();
+    for case in &cases {
+        let id = case_id(case);
+        if let Some(source) = case.get("reactionSmiles").and_then(|v| v.as_str()) {
+            if parses_flag(case) {
+                match asciichem::smiles::parse_reaction_smiles(source) {
+                    Ok(reaction) => {
+                        let rendered =
+                            render(&[asciichem::model::Node::Reaction(reaction.clone())]);
+                        if let Some(expected) = case.get("text").and_then(|v| v.as_str()) {
+                            if rendered != expected {
+                                failures.push(format!("{id}: text {rendered:?} != {expected:?}"));
+                            }
+                        }
+                        let written = match asciichem::smiles::write_reaction_smiles(&reaction) {
+                            Ok(written) => Some(written),
+                            Err(error) => {
+                                failures
+                                    .push(format!("{id}: write_reaction_smiles error: {error}"));
+                                None
+                            }
+                        };
+                        if let (Some(expected), Some(written)) = (
+                            case.get("writtenReactionSmiles").and_then(|v| v.as_str()),
+                            written.as_deref(),
+                        ) {
+                            if written != expected {
+                                failures.push(format!(
+                                    "{id}: writtenReactionSmiles {written:?} != {expected:?}"
+                                ));
+                            }
+                        }
+                        if round_trip_flag(case) {
+                            let written_source = written.as_deref().unwrap_or(source);
+                            match asciichem::smiles::parse_reaction_smiles(written_source) {
+                                Ok(again) => {
+                                    let again_text =
+                                        render(&[asciichem::model::Node::Reaction(again)]);
+                                    if again_text != rendered {
+                                        failures.push(format!(
+                                            "{id}: round-trip {again_text:?} != {rendered:?}"
+                                        ));
+                                    }
+                                }
+                                Err(error) => {
+                                    failures.push(format!("{id}: re-parse error: {error}"))
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+                }
+            } else {
+                match asciichem::smiles::parse_reaction_smiles(source) {
+                    Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                    Err(error) => check_error(&id, &error.message, case, &mut failures),
+                }
+            }
+            continue;
+        }
+        if let Some(source) = case.get("smarts").and_then(|v| v.as_str()) {
+            if parses_flag(case) {
+                match asciichem::smiles::parse_smarts(source) {
+                    Ok(nodes) => {
+                        let rendered = render(&nodes);
+                        if let Some(expected) = case.get("text").and_then(|v| v.as_str()) {
+                            if rendered != expected {
+                                failures.push(format!("{id}: text {rendered:?} != {expected:?}"));
+                            }
+                        }
+                    }
+                    Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+                }
+            } else {
+                match asciichem::smiles::parse_smarts(source) {
+                    Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                    Err(error) => check_error(&id, &error.message, case, &mut failures),
+                }
+            }
+            continue;
+        }
+        if let Some(source) = case.get("sdf").and_then(|v| v.as_str()) {
+            if parses_flag(case) {
+                match asciichem::sdf::parse_sdf(source) {
+                    Ok(records) => {
+                        let rendered = render_records(&records);
+                        if let Some(expected) = text_list(case, "texts") {
+                            if rendered != expected {
+                                failures.push(format!("{id}: texts {rendered:?} != {expected:?}"));
+                            }
+                        }
+                        let written = match asciichem::sdf::write_sdf(&records) {
+                            Ok(written) => Some(written),
+                            Err(error) => {
+                                failures.push(format!("{id}: write_sdf error: {error}"));
+                                None
+                            }
+                        };
+                        if let (Some(expected), Some(written)) = (
+                            case.get("writtenSdf").and_then(|v| v.as_str()),
+                            written.as_deref(),
+                        ) {
+                            if written != expected {
+                                failures
+                                    .push(format!("{id}: writtenSdf {written:?} != {expected:?}"));
+                            }
+                        }
+                        if round_trip_flag(case) {
+                            if let Some(written) = &written {
+                                match asciichem::sdf::parse_sdf(written) {
+                                    Ok(reimported) => {
+                                        let again = render_records(&reimported);
+                                        if again != rendered {
+                                            failures.push(format!(
+                                                "{id}: round-trip texts {again:?} != {rendered:?}"
+                                            ));
+                                        }
+                                    }
+                                    Err(error) => {
+                                        failures.push(format!("{id}: re-parse error: {error}"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+                }
+            } else {
+                match asciichem::sdf::parse_sdf(source) {
+                    Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                    Err(error) => check_error(&id, &error.message, case, &mut failures),
+                }
+            }
+            continue;
+        }
+        if let Some(source) = case.get("xyz").and_then(|v| v.as_str()) {
+            if parses_flag(case) {
+                match asciichem::xyz::parse_xyz(source) {
+                    Ok(records) => {
+                        let rendered = render_records(&records);
+                        if let Some(expected) = text_list(case, "texts") {
+                            if rendered != expected {
+                                failures.push(format!("{id}: texts {rendered:?} != {expected:?}"));
+                            }
+                        }
+                        let written = match asciichem::xyz::write_xyz(&records, None) {
+                            Ok(written) => Some(written),
+                            Err(error) => {
+                                failures.push(format!("{id}: write_xyz error: {error}"));
+                                None
+                            }
+                        };
+                        if let (Some(expected), Some(written)) = (
+                            case.get("writtenXyz").and_then(|v| v.as_str()),
+                            written.as_deref(),
+                        ) {
+                            if written != expected {
+                                failures
+                                    .push(format!("{id}: writtenXyz {written:?} != {expected:?}"));
+                            }
+                        }
+                        if round_trip_flag(case) {
+                            if let Some(written) = &written {
+                                match asciichem::xyz::parse_xyz(written) {
+                                    Ok(reimported) => {
+                                        match asciichem::xyz::write_xyz(&reimported, None) {
+                                            Ok(again) if &again == written => {}
+                                            Ok(again) => failures.push(format!(
+                                                "{id}: round-trip xyz {again:?} != {written:?}"
+                                            )),
+                                            Err(error) => failures.push(format!(
+                                                "{id}: round-trip write error: {error}"
+                                            )),
+                                        }
+                                    }
+                                    Err(error) => {
+                                        failures.push(format!("{id}: re-parse error: {error}"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+                }
+            } else {
+                match asciichem::xyz::parse_xyz(source) {
+                    Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                    Err(error) => check_error(&id, &error.message, case, &mut failures),
+                }
+            }
+            continue;
+        }
+        failures.push(format!("{id}: row carries no source-format key"));
+    }
+    assert!(
+        failures.is_empty(),
+        "{} structure-interchange mismatch(es):\n{}",
         failures.len(),
         failures.join("\n")
     );

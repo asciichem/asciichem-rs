@@ -67,6 +67,10 @@ pub struct Atom {
     pub x_fract: Option<f64>,
     pub y_fract: Option<f64>,
     pub z_fract: Option<f64>,
+    /// The reaction atom-map number (grammar v0.13.0): the SMILES
+    /// bracket atom's `:n` or the canonical text's `@map(n)` — an
+    /// atom-map id, never a structure field.
+    pub atom_map: Option<String>,
     /// The atom's heavy ligands in the chirality marks' REFERENCE
     /// order — the SMILES semantic order (previous atom, ring digits
     /// in order, branches in order, continuation), as atom indices.
@@ -722,6 +726,18 @@ fn atom_text(atom: &Atom) -> String {
     if let Some(rc) = &atom.ring_closures {
         parts.push(rc.clone());
     }
+    // Cartesian coordinates (`@(x,y[,z])`): the molfile and XYZ
+    // authored positions, rendered like the reference atom
+    // annotation. z2 rides the coordinate only when present (a
+    // present zero is a real z coordinate).
+    if let (Some(x), Some(y)) = (atom.x2, atom.y2) {
+        let mut coord = format!("@({},{}", format_coord(x), format_coord(y));
+        if let Some(z) = atom.z2 {
+            coord.push_str(&format!(",{}", format_coord(z)));
+        }
+        coord.push(')');
+        parts.push(coord);
+    }
     if let Some(ch) = &atom.chirality {
         parts.push(format!("@{ch}"));
     }
@@ -735,6 +751,9 @@ fn atom_text(atom: &Atom) -> String {
             format_coord(y),
             format_coord(z)
         ));
+    }
+    if let Some(map) = &atom.atom_map {
+        parts.push(format!("@map({map})"));
     }
     parts.concat()
 }
