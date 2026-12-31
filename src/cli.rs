@@ -379,6 +379,7 @@ fn ingest(source: &str, from: &str) -> Result<Vec<Node>, ParseError> {
             };
             molfile::parse_molfile(&text).map(|molecule| vec![Node::Molecule(molecule)])
         }
+        "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source),
         other => Err(ParseError {
             message: format!("unknown --from grammar: {other}"),
         }),
