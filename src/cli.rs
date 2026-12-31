@@ -380,6 +380,7 @@ fn ingest(source: &str, from: &str) -> Result<Vec<Node>, ParseError> {
             molfile::parse_molfile(&text).map(|molecule| vec![Node::Molecule(molecule)])
         }
         "cif" => crate::cif::parse_cif(source),
+        "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source),
         "mhchem" => crate::mhchem::parse_mhchem(source),
         other => Err(ParseError {
             message: format!("unknown --from grammar: {other}"),
@@ -478,6 +479,8 @@ pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
             };
             molfile::write_molfile(molecule, "").map_err(parse_family)
         }
+        "omml" => crate::omml::render_formula(nodes)
+            .map_err(|message| failure(2, "Format error: ", message)),
         "html" => html::render_formula(nodes).map_err(parse_family),
         "latex" => latex::render_formula(nodes).map_err(parse_family),
         other => Err(failure(
