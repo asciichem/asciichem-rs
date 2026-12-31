@@ -379,6 +379,7 @@ fn ingest(source: &str, from: &str) -> Result<Vec<Node>, ParseError> {
             };
             molfile::parse_molfile(&text).map(|molecule| vec![Node::Molecule(molecule)])
         }
+        "cif" => crate::cif::parse_cif(source),
         "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source),
         other => Err(ParseError {
             message: format!("unknown --from grammar: {other}"),
@@ -463,6 +464,7 @@ pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
         "model-json" => wire::to_model_json(nodes).map_err(parse_family),
         "cml" => cml::to_cml(nodes).map_err(parse_family),
         "smiles" => smiles::write_smiles(nodes).map_err(parse_family),
+        "cif" => crate::cif::write_cif(nodes).map_err(parse_family),
         "molfile" => {
             let molecule = match nodes.first() {
                 Some(Node::Molecule(molecule)) => molecule,

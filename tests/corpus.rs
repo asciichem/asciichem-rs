@@ -1959,6 +1959,114 @@ fn molfile_write_contract() {
 }
 
 #[test]
+fn cif_import_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("cif-import.json");
+    if !path.is_file() {
+        eprintln!("cif-import.json not in the corpus at this pin; skipping");
+        return;
+    }
+    let text = fs::read_to_string(&path).expect("read cif-import.json");
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&text).expect("valid cif-import JSON");
+    assert!(
+        cases.len() >= 10,
+        "expected the cif family, got {} cases",
+        cases.len()
+    );
+    let render = |nodes: &[asciichem::model::Node]| -> String {
+        nodes
+            .iter()
+            .map(|node| node.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut failures = Vec::new();
+    for case in &cases {
+        let id = case
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("<unnamed>");
+        let source = case
+            .get("cif")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let parses = case
+            .get("parses")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if parses {
+            match asciichem::cif::parse_cif(source) {
+                Ok(nodes) => {
+                    let rendered = render(&nodes);
+                    if let Some(expected) = case.get("text").and_then(|value| value.as_str()) {
+                        if rendered != expected {
+                            failures.push(format!("{id}: text {rendered:?} != {expected:?}"));
+                        }
+                    }
+                    if let Some(expected) = case.get("writtenCif").and_then(|value| value.as_str())
+                    {
+                        match asciichem::cif::write_cif(&nodes) {
+                            Ok(written) if written == expected => {}
+                            Ok(written) => failures
+                                .push(format!("{id}: writtenCif {written:?} != {expected:?}")),
+                            Err(error) => failures.push(format!("{id}: write_cif error: {error}")),
+                        }
+                    }
+                    if case
+                        .get("cifRoundTrip")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        match asciichem::cif::write_cif(&nodes)
+                            .and_then(|written| asciichem::cif::parse_cif(&written))
+                        {
+                            Ok(reimported) => {
+                                let again = render(&reimported);
+                                if again != rendered {
+                                    failures.push(format!(
+                                        "{id}: reimported text {again:?} != {rendered:?}"
+                                    ));
+                                }
+                            }
+                            Err(error) => failures.push(format!("{id}: round-trip error: {error}")),
+                        }
+                    }
+                }
+                Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+            }
+        } else {
+            match asciichem::cif::parse_cif(source) {
+                Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                Err(error) => {
+                    if let Some(fragments) =
+                        case.get("errorIncludes").and_then(|value| value.as_array())
+                    {
+                        for fragment in fragments {
+                            if let Some(fragment) = fragment.as_str() {
+                                if !error.message.contains(fragment) {
+                                    failures.push(format!(
+                                        "{id}: error {:?} missing {fragment:?}",
+                                        error.message
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} cif mismatch(es):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+#[test]
 fn jcamp_import_contract() {
     let Some(dir) = corpus_dir() else {
         eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");

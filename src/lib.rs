@@ -58,6 +58,7 @@
 use std::sync::OnceLock;
 
 pub mod build;
+pub mod cif;
 pub mod citation;
 pub mod cli;
 pub mod cml;
