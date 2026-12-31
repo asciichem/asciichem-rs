@@ -574,6 +574,7 @@ fn chomp_lines(text: &str) -> Vec<String> {
 /// blocks: header (3 lines), counts line, atom block, bond block,
 /// property block).
 pub fn parse_molfile(text: &str) -> Result<Molecule> {
+    crate::check_limits(text, false)?;
     let lines = chomp_lines(text);
     if lines.len() < 5 {
         return Err(ParseError {
