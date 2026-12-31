@@ -35,5 +35,7 @@ omitted when absent. Full JSON Schemas live in
 | `calculation` | optional `method`, `basis`; `properties`: array of `{title, value, units}` |
 | `zmatrix` | `rows`: array of `{atom, ref1, distance, ref2, angle, ref3, dihedral}` |
 
-`mechanism` step flows are `{source, target}` strings (verbatim markers);
-reaction `conditions` is `{above, below}`.
+`mechanism` step flows carry `source` / `target` endpoint text (verbatim
+markers, or `:N` for an atom-map reference) plus the optional
+`sourceAtomMap` / `targetAtomMap` digit strings when the endpoint is
+`:N`; reaction `conditions` is `{above, below}`.

@@ -410,6 +410,38 @@ asciichem convert -i "CCO" --from smiles -t sdf
   `-t reaction-smiles|sdf|xyz` emits them. Multi-record input (SDF, XYZ)
   emits each record's rendered output in sequence.
 
+## Atom-mapped mechanisms
+
+Mechanism electron-flow markers bind to reaction atoms through the
+`@map(n)` atom maps (asciichem-ruby#351):
+
+```rust
+let src = "mechanism{\n  s1: C@map(1)-Br@map(2) + O@map(3) -> \
+           C@map(1)-O@map(3) + Br@map(2) | flow: :2 > :3\n}";
+let nodes = asciichem::parse_nodes(src)?;
+let flow = match &nodes[0] {
+    asciichem::model::Node::Mechanism(mechanism) => &mechanism.steps[0].flows[0],
+    _ => unreachable!(),
+};
+// flow.source == ":2", flow.target == ":3"
+// flow.source_map == Some("2"), flow.target_map == Some("3")
+let text = asciichem::parse_to_text(src)?; // round-trips the :N endpoints
+let diagnostics = asciichem::linter::run(&nodes); // [] (clean reaction centre)
+```
+
+- **Mapped flow endpoints** — any flow endpoint may be `:N` (an atom
+  map id) instead of plain text; mixed flows such as `C-Br > :1` are
+  allowed. The wire form carries `sourceAtomMap` / `targetAtomMap`
+  beside the canonical `source` / `target` endpoint text, and CML
+  round-trips through the mechanism text carrier.
+- **Reaction-centre validation** (`mechanism_flow` in the built-in
+  linter registry) parses each step's reaction and compares the
+  mapped atoms' bond-order sums across the reactants and products:
+  `flow-source-not-broken` (source atom keeps its bonds),
+  `flow-target-not-formed` (target atom gains no bond), and
+  `unmapped-flow` (a mapped atom absent from its expected side is an
+  error; a plain-text endpoint with no map is a warning).
+
 ## Development
 
 ```sh

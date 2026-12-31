@@ -428,10 +428,13 @@ fn perception_contract() {
 
 // -- mechanism family (TODO.v2/13 item 4) --------------------------------
 // The `flows` shape gates the electron-flow markers per step label:
-// the parsed mechanism's steps must map label -> [{source, target}]
-// exactly as the fixture's `flows` object — every step present,
-// flow-less steps carrying an empty list, the arrows in order. The
-// canonical text round trip rides the generic input contract.
+// the parsed mechanism's steps must map label -> flow markers (the
+// wire shape: `source` / `target` endpoint text plus the optional
+// `sourceAtomMap` / `targetAtomMap` fields of an atom-mapped endpoint,
+// `:N`, asciichem-ruby#351) exactly as the fixture's `flows` object —
+// every step present, flow-less steps carrying an empty list, the
+// arrows in order. The canonical text round trip rides the generic
+// input contract.
 
 #[test]
 fn mechanism_flows_contract() {
@@ -477,10 +480,16 @@ fn mechanism_flows_contract() {
                         step.flows
                             .iter()
                             .map(|flow| {
-                                serde_json::json!({
-                                    "source": flow.source,
-                                    "target": flow.target,
-                                })
+                                let mut marker = serde_json::Map::new();
+                                marker.insert("source".into(), serde_json::json!(flow.source));
+                                marker.insert("target".into(), serde_json::json!(flow.target));
+                                if let Some(map) = &flow.source_map {
+                                    marker.insert("sourceAtomMap".into(), serde_json::json!(map));
+                                }
+                                if let Some(map) = &flow.target_map {
+                                    marker.insert("targetAtomMap".into(), serde_json::json!(map));
+                                }
+                                serde_json::Value::Object(marker)
                             })
                             .collect(),
                     );
