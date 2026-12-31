@@ -743,6 +743,268 @@ fn cross_check(molecule: &model::Molecule) -> Vec<Diagnostic> {
         .collect()
 }
 
+// -- mechanism flow (atom-mapped reaction centres, #351) -----------------
+
+/// Bond-order weight of a bond kind for the reaction-centre
+/// comparison: aromatic bonds count their Hückel 1.5 (unlike
+/// valence's integer perception sum); stereo/coordination marks and
+/// wavy bonds count 1 (the reference's `BOND_ORDERS`).
+fn flow_bond_order(kind: &str) -> f64 {
+    match kind {
+        "double" => 2.0,
+        "triple" => 3.0,
+        "quadruple" => 4.0,
+        "aromatic" => 1.5,
+        _ => 1.0,
+    }
+}
+
+/// Reaction-centre validation for atom-mapped mechanism flows (#351).
+///
+/// A flow endpoint that names an atom map (`flow: :2 > :3`) binds
+/// the electron-flow arrow to mapped atoms in the step's reaction:
+///
+/// - `unmapped-flow` (error): a mapped source atom is absent from
+///   the reactants, or a mapped target atom is absent from the
+///   products.
+/// - `flow-source-not-broken` (error): the mapped source atom's
+///   bond-order sum did not decrease across the step (it lost no
+///   bond/electron pair).
+/// - `flow-target-not-formed` (error): the mapped target atom's
+///   bond-order sum did not increase across the step.
+/// - `unmapped-flow` (warning): a flow endpoint is plain verbatim
+///   text with no atom map, so it cannot be checked.
+///
+/// Plain-text flows keep their historical opaqueness (a warning,
+/// never an error); mapped flows are validated against the parsed
+/// step reaction's reactant and product structures. The step reaction
+/// is only parsed when at least one flow endpoint carries a map.
+pub fn mechanism_flow(formula: &[Node]) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for node in walk(formula) {
+        let Node::Mechanism(mechanism) = node else {
+            continue;
+        };
+        let mechanism_label = node.diagnostic_label();
+        for step in &mechanism.steps {
+            if step.flows.is_empty() {
+                continue;
+            }
+            let mapped = step
+                .flows
+                .iter()
+                .any(|flow| flow.source_map.is_some() || flow.target_map.is_some());
+            let reaction = if mapped {
+                flow_reaction_for(step)
+            } else {
+                None
+            };
+            let reactants = reaction
+                .as_ref()
+                .map(|reaction| flow_bond_orders(&reaction.reactants))
+                .unwrap_or_default();
+            let products = reaction
+                .as_ref()
+                .map(|reaction| flow_bond_orders(&reaction.products))
+                .unwrap_or_default();
+            for flow in &step.flows {
+                check_flow(
+                    step,
+                    flow,
+                    &mechanism_label,
+                    &reactants,
+                    &products,
+                    &mut diagnostics,
+                );
+            }
+        }
+    }
+    diagnostics
+}
+
+/// The step's reaction parsed back into a `Reaction` node, or `None`
+/// when the step's value is not a parseable reaction.
+fn flow_reaction_for(step: &model::MechanismStep) -> Option<model::Reaction> {
+    match crate::parse_nodes(&step.reaction) {
+        Ok(nodes) => match nodes.into_iter().next() {
+            Some(Node::Reaction(reaction)) => Some(reaction),
+            _ => None,
+        },
+        Err(_) => None,
+    }
+}
+
+/// Map id => bond-order sum of the mapped atom(s) on one side of the
+/// step reaction. A mapped atom with no incident bond enters no key
+/// (the reference's `sums[map] ||= 0.0` against a 0.0 default never
+/// inserts); a side lookup miss reads as 0.0.
+fn flow_bond_orders(side: &[Node]) -> BTreeMap<String, f64> {
+    let mut sums: BTreeMap<String, f64> = BTreeMap::new();
+    for term in side {
+        let Node::Molecule(molecule) = term else {
+            continue;
+        };
+        let (atoms, edges) = structure::build_graph(molecule);
+        let mapped: Vec<Option<&str>> = atoms.iter().map(|atom| atom.atom_map.as_deref()).collect();
+        for edge in &edges {
+            let order = flow_bond_order(&edge.kind);
+            if let Some(map) = mapped.get(edge.from).copied().flatten() {
+                *sums.entry(map.to_string()).or_insert(0.0) += order;
+            }
+            if let Some(map) = mapped.get(edge.to).copied().flatten() {
+                *sums.entry(map.to_string()).or_insert(0.0) += order;
+            }
+        }
+    }
+    sums
+}
+
+fn check_flow(
+    step: &model::MechanismStep,
+    flow: &model::Flow,
+    mechanism_label: &str,
+    reactants: &BTreeMap<String, f64>,
+    products: &BTreeMap<String, f64>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let label = ruby_inspect(&step.label);
+    let mut unmapped = Vec::new();
+    if let Some(map) = &flow.source_map {
+        check_flow_source(
+            map,
+            &label,
+            reactants,
+            products,
+            mechanism_label,
+            diagnostics,
+        );
+    } else {
+        unmapped.push(format!("source {}", ruby_inspect(&flow.source)));
+    }
+    if let Some(map) = &flow.target_map {
+        check_flow_target(
+            map,
+            &label,
+            reactants,
+            products,
+            mechanism_label,
+            diagnostics,
+        );
+    } else {
+        unmapped.push(format!("target {}", ruby_inspect(&flow.target)));
+    }
+    if unmapped.is_empty() {
+        return;
+    }
+    diagnostics.push(Diagnostic::warning(
+        format!(
+            "unmapped-flow: step {label} flow {} > {} has no atom map on {}",
+            flow.source,
+            flow.target,
+            unmapped.join(" and ")
+        ),
+        Some(mechanism_label.to_string()),
+    ));
+}
+
+fn check_flow_source(
+    map: &str,
+    label: &str,
+    reactants: &BTreeMap<String, f64>,
+    products: &BTreeMap<String, f64>,
+    mechanism_label: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(&before) = reactants.get(map) else {
+        diagnostics.push(Diagnostic::error(
+            format!("unmapped-flow: step {label} flow source :{map} is not in the reactants"),
+            Some(mechanism_label.to_string()),
+        ));
+        return;
+    };
+    let after = products.get(map).copied().unwrap_or(0.0);
+    if after < before {
+        return;
+    }
+    diagnostics.push(Diagnostic::error(
+        format!(
+            "flow-source-not-broken: step {label} atom map :{map} keeps its bonds \
+             (bond order {} -> {})",
+            flow_format_order(before),
+            flow_format_order(after)
+        ),
+        Some(mechanism_label.to_string()),
+    ));
+}
+
+fn check_flow_target(
+    map: &str,
+    label: &str,
+    reactants: &BTreeMap<String, f64>,
+    products: &BTreeMap<String, f64>,
+    mechanism_label: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let Some(&after) = products.get(map) else {
+        diagnostics.push(Diagnostic::error(
+            format!("unmapped-flow: step {label} flow target :{map} is not in the products"),
+            Some(mechanism_label.to_string()),
+        ));
+        return;
+    };
+    let before = reactants.get(map).copied().unwrap_or(0.0);
+    if after > before {
+        return;
+    }
+    diagnostics.push(Diagnostic::error(
+        format!(
+            "flow-target-not-formed: step {label} atom map :{map} gains no bond \
+             (bond order {} -> {})",
+            flow_format_order(before),
+            flow_format_order(after)
+        ),
+        Some(mechanism_label.to_string()),
+    ));
+}
+
+/// A bond-order sum as the reference prints it: integral sums drop
+/// the decimal, fractional sums keep one decimal (`1.5`).
+fn flow_format_order(value: f64) -> String {
+    if value == value.trunc() {
+        format!("{}", value as i64)
+    } else {
+        format!("{value:.1}")
+    }
+}
+
+/// Ruby `String#inspect` shape for the message text: the string in
+/// double quotes with the control/quote/backslash and `#{`-class
+/// escapes.
+fn ruby_inspect(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => out.push_str("\\#"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\u{000B}' => out.push_str("\\v"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{0007}' => out.push_str("\\a"),
+            '\u{001B}' => out.push_str("\\e"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 // -- shared walk ---------------------------------------------------------
 
 /// Depth-first pre-order walk over every node in the formula:
@@ -1254,5 +1516,23 @@ mod tests {
         // (the reference's Float(..., exception: false)).
         assert!(lint("crystal[x]").is_empty());
         assert!(lint("crystal[x](sg=Fm-3m)").is_empty());
+    }
+
+    #[test]
+    fn flow_orders_format_integral_and_fractional_sums() {
+        assert_eq!(flow_format_order(0.0), "0");
+        assert_eq!(flow_format_order(1.0), "1");
+        assert_eq!(flow_format_order(2.0), "2");
+        assert_eq!(flow_format_order(1.5), "1.5");
+        assert_eq!(flow_format_order(4.5), "4.5");
+    }
+
+    #[test]
+    fn ruby_inspect_matches_the_reference_shape() {
+        assert_eq!(ruby_inspect("s1"), "\"s1\"");
+        assert_eq!(ruby_inspect("C-Br"), "\"C-Br\"");
+        assert_eq!(ruby_inspect("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(ruby_inspect("a#{b}"), "\"a\\#{b}\"");
+        assert_eq!(ruby_inspect("a\nb"), "\"a\\nb\"");
     }
 }

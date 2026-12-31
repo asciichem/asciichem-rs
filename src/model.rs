@@ -368,10 +368,18 @@ pub struct ElectronConfiguration {
     pub orbitals: Vec<(String, String)>,
 }
 
+/// One electron-flow marker within a step. `source` / `target` always
+/// carry the canonical endpoint text (`:N` or the verbatim string);
+/// `source_map` / `target_map` carry the atom-map digits when the
+/// endpoint is a map reference `:N` (the #348 atom map annotation's
+/// number), binding the electron-flow arrow to the mapped atom for
+/// reaction-centre validation (#351).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Flow {
     pub source: String,
     pub target: String,
+    pub source_map: Option<String>,
+    pub target_map: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

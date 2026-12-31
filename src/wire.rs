@@ -366,6 +366,12 @@ pub struct Text {
 pub struct MechanismFlow {
     pub source: String,
     pub target: String,
+    /// Atom-map references (#351): the map number when the endpoint
+    /// is `:N` (the canonical source/target text stays `:N`).
+    #[serde(rename = "sourceAtomMap", skip_serializing_if = "Option::is_none")]
+    pub source_map: Option<String>,
+    #[serde(rename = "targetAtomMap", skip_serializing_if = "Option::is_none")]
+    pub target_map: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -744,6 +750,8 @@ fn mechanism_to_wire(mech: &model::Mechanism) -> Result<Mechanism> {
                 .map(|flow| MechanismFlow {
                     source: flow.source.clone(),
                     target: flow.target.clone(),
+                    source_map: flow.source_map.clone(),
+                    target_map: flow.target_map.clone(),
                 })
                 .collect(),
         });
@@ -1064,6 +1072,8 @@ fn mechanism_from_wire(mech: &Mechanism) -> Result<model::Mechanism> {
                         .map(|flow| model::Flow {
                             source: flow.source.clone(),
                             target: flow.target.clone(),
+                            source_map: flow.source_map.clone(),
+                            target_map: flow.target_map.clone(),
                         })
                         .collect(),
                 })

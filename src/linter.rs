@@ -14,15 +14,15 @@
 //! message, for stable output). Extending is [`Registry::new`] +
 //! [`Registry::add`] — a caller-composed registry runs any check list.
 //!
-//! # Checks (the reference's thirteen, and where they stand here)
+//! # Checks (the reference's fourteen, and where they stand here)
 //!
 //! balance, bracket balance, charge balance, crystal sanity (cell
 //! lengths positive, angles in (0, 180], fractional coordinates in
 //! [0, 1)), element validation, identifier consistency, identifier
 //! format, the engine-scaled identity cross-check, isotope sanity,
-//! unclosed rings, and valence are ported and gated (the reference's
-//! spec semantics mirrored in [`checks`], the shared corpus's
-//! `linter-expectations` family in `tests/corpus.rs`).
+//! mechanism flow, unclosed rings, and valence are ported and gated
+//! (the reference's spec semantics mirrored in [`checks`], the shared
+//! corpus's `linter-expectations` family in `tests/corpus.rs`).
 //!
 //! Two reference checks have no Rust counterpart YET, by
 //! construction rather than omission: SpectrumPeakCheck and
@@ -208,6 +208,7 @@ pub fn builtin() -> &'static Registry {
         registry.add("identifier_format", checks::identifier_format);
         registry.add("identity_cross_check", checks::identity_cross_check);
         registry.add("isotope_sanity", checks::isotope_sanity);
+        registry.add("mechanism_flow", checks::mechanism_flow);
         registry.add("unclosed_ring", checks::unclosed_ring);
         registry.add("valence", checks::valence);
         registry
@@ -249,6 +250,7 @@ mod tests {
                 "identifier_format",
                 "identity_cross_check",
                 "isotope_sanity",
+                "mechanism_flow",
                 "unclosed_ring",
                 "valence",
             ]

@@ -1088,13 +1088,30 @@ fn split_flows(label: &str, value: &str) -> Result<(String, Vec<Flow>)> {
                     "mechanism step {label:?} has a malformed flow: {arrow:?} (expected \"SOURCE > TARGET\")"
                 )));
             }
+            let (source_text, source_map) = parse_flow_endpoint(source);
+            let (target_text, target_map) = parse_flow_endpoint(target);
             flows.push(Flow {
-                source: source.to_string(),
-                target: target.to_string(),
+                source: source_text,
+                target: target_text,
+                source_map,
+                target_map,
             });
         }
     }
     Ok((reaction, flows))
+}
+
+/// `:N` is an atom-map reference (digit string); any other endpoint
+/// stays verbatim (the reference's `parse_flow_endpoint`).
+fn parse_flow_endpoint(text: &str) -> (String, Option<String>) {
+    let Some(digits) = text.strip_prefix(':') else {
+        return (text.to_string(), None);
+    };
+    if !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        (format!(":{digits}"), Some(digits.to_string()))
+    } else {
+        (text.to_string(), None)
+    }
 }
 
 #[cfg(test)]
