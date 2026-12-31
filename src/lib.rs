@@ -75,6 +75,7 @@ pub mod mcp;
 pub mod mechanism_graph;
 pub mod model;
 pub mod molfile;
+pub mod omml;
 pub mod perception;
 pub mod quantities;
 pub mod resolver;

@@ -62,6 +62,13 @@ corpus's `referenceRender` rows go live (the `plurimath-posture` CI
 job runs them); the default build keeps the math-less posture, where
 embedded math reports unsupported and the rows skip.
 
+`-t omml` (and `omml::render_formula`) emits Office Math Markup for
+embedded-math nodes through Plurimath's OMML writer (issue
+[asciichem-ruby#350](https://github.com/asciichem/asciichem-ruby/issues/350));
+non-math nodes return the `Format error: ` exit-2 family. In the
+math-less posture the embedded-math source degrades into a plain
+`<m:oMath><m:r><m:t>…` run.
+
 The semantic model subset (atoms, bonds, groups, molecules with
 annotations, reactions with conditions, cascades, quoted text,
 embedded math, mechanisms) mirrors the reference implementation's

@@ -69,6 +69,28 @@ pub fn latex_for_source(source: &str) -> Option<Result<String, String>> {
     }
 }
 
+/// The engine's OMML for an AsciiMath source: `None` in the math-less
+/// posture; `Some(Err)` on an engine refusal.
+pub fn omml_for_source(source: &str) -> Option<Result<String, String>> {
+    #[cfg(not(feature = "math"))]
+    {
+        let _ = source;
+        None
+    }
+    #[cfg(feature = "math")]
+    {
+        let model = match plurimath::parse(source, "asciimath") {
+            Ok(model) => model,
+            Err(error) => return Some(Err(error_message(&error))),
+        };
+        Some(plurimath::writer::write(
+            &model,
+            "omml",
+            &serde_json::json!({}),
+        ))
+    }
+}
+
 #[cfg(feature = "math")]
 fn error_message(error: &serde_json::Value) -> String {
     error
