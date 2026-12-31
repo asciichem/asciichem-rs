@@ -34,10 +34,11 @@
 //! sanity, element validation, unclosed rings, identifier
 //! format/consistency, and the identity cross-check through the same
 //! in-process engine. The resolver ([`crate::resolver`]) turns
-//! identifiers into substance records across PubChem, OPSIN and CAS
-//! Common Chemistry — TTL-cached in the user cache dir, provenance-
-//! stamped with each source's required attribution, per-source
-//! isolated, and serialized through the wire substance-record form.
+//! identifiers into substance records across PubChem, OPSIN, CAS
+//! Common Chemistry, Wikidata, ChEBI, and ChEMBL — TTL-cached in the
+//! user cache dir, provenance-stamped with each source's required
+//! attribution, per-source isolated, and serialized through the wire
+//! substance-record form.
 //! The mechanism step graph ([`crate::mechanism_graph`]) derives what
 //! the verbatim `mechanism{}` entries imply — each step's reaction
 //! re-parsed with the same grammar, per-step catalysts, and the

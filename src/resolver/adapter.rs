@@ -15,7 +15,7 @@
 //! Ruby `NetFetch` posture.
 
 use crate::resolver::cache::Cache;
-use crate::resolver::substance::{Provenance, Substance};
+use crate::resolver::substance::{Identifier, Provenance, Substance};
 use crate::resolver::{timestamp, ResolverError};
 use std::time::Duration;
 
@@ -201,6 +201,47 @@ pub(crate) fn parse_structure(smiles: Option<&str>) -> Option<crate::model::Mole
         crate::model::Node::Molecule(molecule) => Some(molecule),
         _ => None,
     })
+}
+
+/// Appends an identifier when the source supplied a non-empty value:
+/// a missing or empty field contributes no identifier (the adapters'
+/// shared presence filter).
+pub(crate) fn add_identifier(
+    identifiers: &mut Vec<Identifier>,
+    value: Option<String>,
+    convention: &str,
+    provenance: &Provenance,
+) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        identifiers.push(Identifier {
+            value,
+            convention: convention.to_string(),
+            provenance: Some(provenance.clone()),
+        });
+    }
+}
+
+/// A JSON scalar (string, number, or boolean) as text; null, arrays,
+/// and objects are absent — the adapters' shared source-field reader.
+pub(crate) fn json_scalar(value: Option<&serde_json::Value>) -> Option<String> {
+    match value? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        scalar @ (serde_json::Value::Number(_) | serde_json::Value::Bool(_)) => {
+            Some(scalar.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Numeric coercion for source fields that arrive as strings, numbers,
+/// or absent (None when it cannot be parsed) — the Ruby `to_f` posture
+/// on the recorded well-formed forms.
+pub(crate) fn json_scalar_f64(value: Option<&serde_json::Value>) -> Option<f64> {
+    match value? {
+        serde_json::Value::Number(number) => number.as_f64(),
+        serde_json::Value::String(text) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

@@ -130,6 +130,9 @@ struct CiteArgs {
     /// Resolver source
     #[arg(long, default_value = "pubchem")]
     source: String,
+    /// Citation format: relaton|bibtex|csl|ris
+    #[arg(short = 't', long, default_value = "relaton")]
+    format: String,
     /// Bypass the cache
     #[arg(long)]
     refresh: bool,
@@ -960,8 +963,9 @@ fn cmd_cite(args: &CiteArgs, deps: &Deps<'_>, out: &mut dyn Write) -> Result<(),
                 format!("{} does not know {:?}", args.source, value),
             )
         })?;
-    let xml = citation::to_xml(&substance).map_err(|error| failure(4, prefix, error))?;
-    emit(out, &xml);
+    let rendered =
+        citation::write(&substance, &args.format).map_err(|error| failure(4, prefix, error))?;
+    emit(out, &rendered);
     Ok(())
 }
 
