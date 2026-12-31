@@ -73,6 +73,20 @@ non-math nodes return the `Format error: ` exit-2 family. In the
 math-less posture the embedded-math source degrades into a plain
 `<m:oMath><m:r><m:t>…` run.
 
+`-t jats` (and `jats::render_formula`) emits the JATS-compatible
+inline fragment (issue
+[asciichem-ruby#350](https://github.com/asciichem/asciichem-ruby/issues/350)):
+one well-formed XML element with no XML declaration — `<alternatives>`
+carrying the MathML rendering and an `<inline-graphic>`
+`data:image/svg+xml;base64,` URI of the linear SVG rendering (both
+omitted for embedded-math-only nodes), `<disp-formula>` wrapping
+reactions and cascades, and escaped text inside `<alternatives>` for
+text-only nodes. Element construction, MathML adoption, escaping, and
+serialization all run through the linked leptris engine; the base64
+payload is a std-only strict RFC 4648 encoder. Embedded math rides
+the same math engine as the MathML formatter, whose error propagates
+unchanged in the math-less posture.
+
 The semantic model subset (atoms, bonds, groups, molecules with
 annotations, reactions with conditions, cascades, quoted text,
 embedded math, mechanisms) mirrors the reference implementation's

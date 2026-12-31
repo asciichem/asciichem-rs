@@ -508,6 +508,7 @@ pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
         }
         "omml" => crate::omml::render_formula(nodes)
             .map_err(|message| failure(2, "Format error: ", message)),
+        "jats" => crate::jats::render_formula(nodes).map_err(parse_family),
         "html" => html::render_formula(nodes).map_err(parse_family),
         "latex" => latex::render_formula(nodes).map_err(parse_family),
         other => Err(failure(

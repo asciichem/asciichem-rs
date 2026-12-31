@@ -54,6 +54,11 @@
 //! ([`crate::resolver::Substance`]) into the dataset-type Relaton
 //! bibitem XML — one per (substance, source), built and serialized
 //! through the leptris engine, byte-exact with the Ruby emission.
+//! The JATS layer ([`crate::jats`]) renders the JATS-compatible inline
+//! fragment — `<alternatives>` with the MathML rendering and an
+//! inline-graphic SVG data URI, `<disp-formula>` for reactions, and
+//! escaped text for text-only nodes — built and serialized through the
+//! leptris engine.
 //! The CLI ([`crate::cli`]) drives all of it from the `asciichem`
 //! binary — the eleven commands the Ruby CLI ships, one dispatch, the
 //! contract (stdout shapes + exit codes) testable offline.
@@ -68,6 +73,7 @@ pub mod cml;
 pub mod html;
 pub mod identifiers;
 pub mod identity;
+pub mod jats;
 pub mod jcamp;
 pub mod kekule;
 pub mod latex;
