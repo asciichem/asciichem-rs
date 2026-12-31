@@ -6,6 +6,35 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+/// Ruby `String#inspect` shape for message text: the string in double
+/// quotes with the control/quote/backslash and `#{`-class escapes. The
+/// parser and linter diagnostics quote authored tokens this way (the
+/// reference's `#{token.inspect}`).
+pub(crate) fn ruby_inspect(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '#' if matches!(chars.peek(), Some('{' | '$' | '@')) => out.push_str("\\#"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\u{000B}' => out.push_str("\\v"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{0007}' => out.push_str("\\a"),
+            '\u{001B}' => out.push_str("\\e"),
+            ch if ch.is_control() => out.push_str(&format!("\\u{:04X}", ch as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The reference's `String#to_i` for the model's numeric fields:
 /// optional sign, leading digits, 0 when none (`"2"` → 2, `"-2"` →
 /// -2, `"2a"` → 2, `"a"` → 0). Single parse for every consumer so a
@@ -552,6 +581,401 @@ impl ZMatrix {
     }
 }
 
+/// One repeat-unit block of a [`Polymer`] (grammar v0.14.0,
+/// asciichem-ruby#353): an optional name, an optional block degree of
+/// polymerization (`count`), and the repeat-unit fragment nodes
+/// (`block[PS](n=100){CH_2-CH(C_6H_5)}`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PolymerBlock {
+    pub name: Option<String>,
+    pub count: Option<String>,
+    pub nodes: Vec<Node>,
+}
+
+impl PolymerBlock {
+    /// Canonical `block[NAME](n=COUNT){BODY}` form — the Text
+    /// formatter's `visit_polymer_block`.
+    pub fn text(&self) -> String {
+        let mut out = String::from("block");
+        if let Some(name) = &self.name {
+            out.push_str(&format!("[{name}]"));
+        }
+        if let Some(count) = &self.count {
+            out.push_str(&format!("(n={count})"));
+        }
+        out.push('{');
+        out.push_str(&self.nodes_text());
+        out.push('}');
+        out
+    }
+
+    /// The repeat-unit fragment as canonical text: the block's nodes
+    /// joined by one space (the reference's Text formula join).
+    pub fn nodes_text(&self) -> String {
+        self.nodes
+            .iter()
+            .map(Node::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Canonical parameter order for the Text formatter and renderers
+/// (the reference `Polymer::PARAM_ORDER`) — the single source of truth
+/// for the outer parameter set.
+pub const POLYMER_PARAM_ORDER: [&str; 7] = [
+    "n",
+    "head",
+    "tail",
+    "dispersity",
+    "tacticity",
+    "type",
+    "ratio",
+];
+
+/// A polymer: one or more repeat-unit blocks with a degree of
+/// polymerization and optional metadata (grammar v0.14.0,
+/// asciichem-ruby#353).
+///
+/// ```text
+/// polymer[PE](n=1000,head=H,tail=H){CH_2-CH_2}
+/// polymer[PS-b-PMMA](n=2){block[PS](n=100){...} . block[PMMA](n=200){...}}
+/// ```
+///
+/// `params` keeps only the authored key/value pairs in authored order;
+/// the canonical Text output orders them through
+/// [`POLYMER_PARAM_ORDER`]. The repeat-unit fragment of each block is
+/// a normal AsciiChem node list. Repeat-unit boundaries are not
+/// traversed by the linter (the design's "element/valence checks skip
+/// repeat-unit boundaries").
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Polymer {
+    pub name: Option<String>,
+    pub params: Vec<(String, String)>,
+    pub blocks: Vec<PolymerBlock>,
+}
+
+impl Polymer {
+    /// The authored value of one parameter, if present.
+    pub fn param(&self, key: &str) -> Option<&str> {
+        self.params
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Authored keys ordered through [`POLYMER_PARAM_ORDER`], then any
+    /// extra authored keys in authored order (defensive: never silently
+    /// drop).
+    pub fn ordered_params(&self) -> Vec<(&str, &str)> {
+        let mut ordered: Vec<(&str, &str)> = Vec::with_capacity(self.params.len());
+        for key in POLYMER_PARAM_ORDER {
+            if let Some((name, value)) = self.params.iter().find(|(name, _)| name == key) {
+                ordered.push((name.as_str(), value.as_str()));
+            }
+        }
+        for (name, value) in &self.params {
+            if !POLYMER_PARAM_ORDER.contains(&name.as_str()) {
+                ordered.push((name.as_str(), value.as_str()));
+            }
+        }
+        ordered
+    }
+
+    /// Canonical text form (`polymer[NAME](k=v,...){body}`): a single
+    /// plain block renders the repeat unit directly, every other
+    /// polymer joins `block[...]` entries with the adduct ` . `
+    /// connective.
+    pub fn text(&self) -> String {
+        let mut out = String::from("polymer");
+        if let Some(name) = &self.name {
+            out.push_str(&format!("[{name}]"));
+        }
+        let params: Vec<String> = self
+            .ordered_params()
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        if !params.is_empty() {
+            out.push_str(&format!("({})", params.join(",")));
+        }
+        out.push('{');
+        out.push_str(&self.body_text());
+        out.push('}');
+        out
+    }
+
+    fn body_text(&self) -> String {
+        if self.blocks.len() == 1 && self.blocks[0].name.is_none() && self.blocks[0].count.is_none()
+        {
+            return self.blocks[0].nodes_text();
+        }
+        self.blocks
+            .iter()
+            .map(PolymerBlock::text)
+            .collect::<Vec<_>>()
+            .join(" . ")
+    }
+
+    /// Human-readable label for linter diagnostics ("Polymer(PE)";
+    /// "Polymer(unnamed)" when no name is authored).
+    pub fn diagnostic_label(&self) -> String {
+        format!("Polymer({})", self.name.as_deref().unwrap_or("unnamed"))
+    }
+}
+
+/// One amino-acid residue of a [`Peptide`]: a three-letter IUPAC code
+/// plus an optional modification prefix/suffix (`D`, `Ac`, `NH2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeptideResidue {
+    pub code: String,
+    pub modification: Option<String>,
+}
+
+/// Peptide sequence directions — N→C (default) or the reversed C→N
+/// spelling.
+pub const PEPTIDE_DIRECTIONS: [&str; 2] = ["N->C", "C->N"];
+pub const PEPTIDE_DEFAULT_DIRECTION: &str = "N->C";
+/// Three-letter IUPAC residue symbols: the 20 standard amino acids
+/// plus selenocysteine (Sec) and pyrrolysine (Pyl).
+pub const PEPTIDE_RESIDUE_CODES: [&str; 22] = [
+    "Ala", "Arg", "Asn", "Asp", "Cys", "Gln", "Glu", "Gly", "His", "Ile", "Leu", "Lys", "Met",
+    "Phe", "Pro", "Ser", "Thr", "Trp", "Tyr", "Val", "Sec", "Pyl",
+];
+/// Modifiers written after the residue (`Ala-NH2`); every other
+/// modifier is a prefix (`D-Ala`, `Ac-Ala`, `Boc-Ala`, `Fmoc-Ala`).
+pub const PEPTIDE_SUFFIX_MODIFIERS: [&str; 2] = ["NH2", "OH"];
+pub const PEPTIDE_PREFIX_MODIFIERS: [&str; 5] = ["D", "L", "Ac", "Boc", "Fmoc"];
+
+/// A peptide sequence in N to C direction (grammar v0.14.0,
+/// asciichem-ruby#353).
+///
+/// `residues` stays in authored order; `direction` says which way the
+/// written sequence reads (`C->N` reverses the chemical N→C order the
+/// renderers typeset).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peptide {
+    pub name: Option<String>,
+    pub direction: String,
+    pub n_cap: Option<String>,
+    pub c_cap: Option<String>,
+    pub residues: Vec<PeptideResidue>,
+}
+
+impl Peptide {
+    /// Residues in chemical N→C order: the authored list reads in the
+    /// declared direction, so `C->N` reverses it.
+    pub fn n_to_c_residues(&self) -> Vec<&PeptideResidue> {
+        if self.direction == "C->N" {
+            self.residues.iter().rev().collect()
+        } else {
+            self.residues.iter().collect()
+        }
+    }
+
+    /// Sequence typography tokens in N→C order: the N-terminal cap,
+    /// the residue labels, and the C-terminal cap.
+    pub fn sequence_tokens(&self) -> Vec<String> {
+        let mut tokens = Vec::new();
+        if let Some(n_cap) = &self.n_cap {
+            tokens.push(n_cap.clone());
+        }
+        for residue in self.n_to_c_residues() {
+            tokens.push(Self::residue_label(residue));
+        }
+        if let Some(c_cap) = &self.c_cap {
+            tokens.push(c_cap.clone());
+        }
+        tokens
+    }
+
+    /// Canonical label of one residue: prefix modifiers render as
+    /// `mod-code` (`D-Ala`) and suffix modifiers as `code-mod`
+    /// (`Ala-NH2`). Single source of truth for the canonical Text form
+    /// and the renderers.
+    pub fn residue_label(residue: &PeptideResidue) -> String {
+        match residue.modification.as_deref() {
+            None | Some("") => residue.code.clone(),
+            Some(modification) if PEPTIDE_SUFFIX_MODIFIERS.contains(&modification) => {
+                format!("{}-{}", residue.code, modification)
+            }
+            Some(modification) => format!("{}-{}", modification, residue.code),
+        }
+    }
+
+    /// Canonical text form
+    /// (`peptide[NAME](direction=DIR[,N=..][,C=..]){...}`).
+    pub fn text(&self) -> String {
+        let mut params = vec![format!("direction={}", self.direction)];
+        if let Some(n_cap) = &self.n_cap {
+            params.push(format!("N={n_cap}"));
+        }
+        if let Some(c_cap) = &self.c_cap {
+            params.push(format!("C={c_cap}"));
+        }
+        let residues: Vec<String> = self.residues.iter().map(Self::residue_label).collect();
+        let name = self
+            .name
+            .as_ref()
+            .map(|name| format!("[{name}]"))
+            .unwrap_or_default();
+        format!(
+            "peptide{name}({}){{{}}}",
+            params.join(","),
+            residues.join("-")
+        )
+    }
+
+    /// Human-readable label for linter diagnostics ("Peptide(glucagon)";
+    /// "Peptide(unnamed)" when no name is authored).
+    pub fn diagnostic_label(&self) -> String {
+        format!("Peptide({})", self.name.as_deref().unwrap_or("unnamed"))
+    }
+}
+
+/// One base of a [`NucleicAcid`] sequence: a one-letter code (A, C, G,
+/// T or U) plus an optional modified-nucleoside modifier (`m6A`,
+/// `5mC`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NucleicBase {
+    pub code: String,
+    pub modification: Option<String>,
+}
+
+/// Nucleic-acid alphabet kinds.
+pub const NUCLEIC_KINDS: [&str; 2] = ["DNA", "RNA"];
+/// Nucleic-acid sequence directions.
+pub const NUCLEIC_DIRECTIONS: [&str; 2] = ["5->3", "3->5"];
+pub const NUCLEIC_DEFAULT_DIRECTION: &str = "5->3";
+
+/// The accepted base alphabet for a kind (`DNA` → A C G T, `RNA` → A C
+/// G U), or `None` for an unknown kind.
+pub fn nucleic_bases(kind: &str) -> Option<&'static [&'static str]> {
+    match kind {
+        "DNA" => Some(&["A", "C", "G", "T"]),
+        "RNA" => Some(&["A", "C", "G", "U"]),
+        _ => None,
+    }
+}
+
+/// The base that belongs to the other alphabet — the mixed-alphabet
+/// rejection names it (`T` in RNA, `U` in DNA).
+pub fn nucleic_other_base(kind: &str) -> Option<&'static str> {
+    match kind {
+        "DNA" => Some("U"),
+        "RNA" => Some("T"),
+        _ => None,
+    }
+}
+
+/// A nucleic-acid sequence (grammar v0.14.0, asciichem-ruby#353):
+/// DNA (A C G T) or RNA (A C G U), in 5->3 or 3->5 direction, with
+/// optional terminal caps and per-base modifications.
+///
+/// `bases` stays in authored order; `direction` says which way the
+/// written sequence reads (`3->5` reverses the chemical 5'→3' order
+/// the renderers typeset). `kind` is the alphabet: explicit in the
+/// wire form, inferred from the name/bases by the grammar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NucleicAcid {
+    pub name: Option<String>,
+    pub kind: String,
+    pub direction: String,
+    pub n_cap: Option<String>,
+    pub c_cap: Option<String>,
+    pub bases: Vec<NucleicBase>,
+}
+
+impl NucleicAcid {
+    /// Bases in chemical 5'→3' order: the authored list reads in the
+    /// declared direction, so `3->5` reverses it.
+    pub fn five_to_three_bases(&self) -> Vec<&NucleicBase> {
+        if self.direction == "3->5" {
+            self.bases.iter().rev().collect()
+        } else {
+            self.bases.iter().collect()
+        }
+    }
+
+    /// Sequence typography tokens in 5'→3' order: the 5'-terminal cap,
+    /// the base labels, and the 3'-terminal cap.
+    pub fn sequence_tokens(&self) -> Vec<String> {
+        let mut tokens = Vec::new();
+        if let Some(n_cap) = &self.n_cap {
+            tokens.push(n_cap.clone());
+        }
+        for base in self.five_to_three_bases() {
+            tokens.push(Self::base_label(base));
+        }
+        if let Some(c_cap) = &self.c_cap {
+            tokens.push(c_cap.clone());
+        }
+        tokens
+    }
+
+    /// Canonical label of one base: `A` or `C(m6A)`.
+    pub fn base_label(base: &NucleicBase) -> String {
+        match base.modification.as_deref() {
+            None | Some("") => base.code.clone(),
+            Some(modification) => format!("{}({modification})", base.code),
+        }
+    }
+
+    /// Whether a base code is accepted by an alphabet kind.
+    pub fn base_allowed(kind: &str, code: &str) -> bool {
+        nucleic_bases(kind).is_some_and(|bases| bases.contains(&code))
+    }
+
+    /// Infers the alphabet kind from the node name, then the bases: a
+    /// name containing `RNA` is RNA, one containing `DNA` is DNA;
+    /// otherwise `T` alone means DNA, `U` alone means RNA, and an
+    /// ambiguous sequence defaults to DNA.
+    pub fn infer_kind(name: Option<&str>, codes: &[String]) -> String {
+        let upcase_name = name.unwrap_or("").to_uppercase();
+        if upcase_name.contains("RNA") {
+            return "RNA".to_string();
+        }
+        if upcase_name.contains("DNA") {
+            return "DNA".to_string();
+        }
+        let has_t = codes.iter().any(|code| code == "T");
+        let has_u = codes.iter().any(|code| code == "U");
+        if has_t && !has_u {
+            return "DNA".to_string();
+        }
+        if has_u && !has_t {
+            return "RNA".to_string();
+        }
+        "DNA".to_string()
+    }
+
+    /// Canonical text form
+    /// (`nucleic[NAME](direction=DIR[,N=..][,C=..]){...}`).
+    pub fn text(&self) -> String {
+        let mut params = vec![format!("direction={}", self.direction)];
+        if let Some(n_cap) = &self.n_cap {
+            params.push(format!("N={n_cap}"));
+        }
+        if let Some(c_cap) = &self.c_cap {
+            params.push(format!("C={c_cap}"));
+        }
+        let bases: Vec<String> = self.bases.iter().map(Self::base_label).collect();
+        let name = self
+            .name
+            .as_ref()
+            .map(|name| format!("[{name}]"))
+            .unwrap_or_default();
+        format!("nucleic{name}({}){{{}}}", params.join(","), bases.join("-"))
+    }
+
+    /// Human-readable label for linter diagnostics
+    /// ("NucleicAcid(DNA)"; "NucleicAcid(unnamed)" when no name is
+    /// authored).
+    pub fn diagnostic_label(&self) -> String {
+        format!("NucleicAcid({})", self.name.as_deref().unwrap_or("unnamed"))
+    }
+}
+
 /// The adduct: the middle-dot connective between molecules at the
 /// formula level (grammar v0.9.0 — `CuSO4 . 5H2O` hydrates). N-ary:
 /// the components map one-to-one onto the InChI multi-component
@@ -620,6 +1044,9 @@ pub enum Node {
     Spectrum(Spectrum),
     Calculation(Calculation),
     ZMatrix(ZMatrix),
+    Polymer(Polymer),
+    Peptide(Peptide),
+    NucleicAcid(NucleicAcid),
     EmbeddedMath(String),
     Text(String),
 }
@@ -677,6 +1104,9 @@ impl Node {
             Node::Spectrum(spectrum) => spectrum.diagnostic_label(),
             Node::Calculation(calculation) => calculation.diagnostic_label(),
             Node::ZMatrix(zmatrix) => zmatrix.diagnostic_label(),
+            Node::Polymer(polymer) => polymer.diagnostic_label(),
+            Node::Peptide(peptide) => peptide.diagnostic_label(),
+            Node::NucleicAcid(node) => node.diagnostic_label(),
             Node::EmbeddedMath(_) => "Embedded Math".to_string(),
             Node::Text(_) => "Text".to_string(),
         }
@@ -1132,6 +1562,9 @@ impl fmt::Display for Node {
                 write!(f, "{out}")
             }
             Node::EmbeddedMath(source) => write!(f, "`{source}`"),
+            Node::Polymer(polymer) => write!(f, "{}", polymer.text()),
+            Node::Peptide(peptide) => write!(f, "{}", peptide.text()),
+            Node::NucleicAcid(node) => write!(f, "{}", node.text()),
             Node::Text(content) => write!(f, "\"{content}\""),
         }
     }

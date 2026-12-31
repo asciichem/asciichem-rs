@@ -93,6 +93,9 @@ Adduct: `A·B` (middle dot) or `A.B`.
 - **Calculation** — `calculation(title=...){ key=value ... }`
 - **Z-matrix** — `zmatrix{ ... }`
 - **Mechanism** — `mechanism{ step1: OH^- + CH_3-Br -> CH_3-OH + Br^- | flow: OH^- > C; C-Br > Br^- }`
+- **Polymer** — `polymer[PE](n=1000,head=H,tail=H){CH_2-CH_2}`; blocks `block[PS](n=100){...}` joined by ` . `
+- **Peptide** — `peptide[glucagon](direction=N->C,N=H,C=OH){His-Ser-Gln-Gly}`
+- **Nucleic acid** — `nucleic[DNA](direction=5->3){A-G-C-T}` (RNA accepts `A C G U`)
 
 ## Canonicalisation
 

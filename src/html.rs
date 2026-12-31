@@ -176,6 +176,17 @@ fn render_node(node: &Node) -> Result<String, crate::ParseError> {
             parts.push("</span>".to_string());
             Ok(parts.concat())
         }
+        Node::Polymer(polymer) => render_polymer(polymer),
+        Node::Peptide(peptide) => Ok(sequence_span(
+            "asciichem-peptide",
+            peptide.name.as_deref(),
+            &peptide.sequence_tokens(),
+        )),
+        Node::NucleicAcid(node) => Ok(sequence_span(
+            "asciichem-nucleic-acid",
+            node.name.as_deref(),
+            &node.sequence_tokens(),
+        )),
         Node::Spectrum(_) | Node::Calculation(_) | Node::ZMatrix(_) => Err(crate::ParseError {
             message: format!(
                 "not yet supported in the Rust core: {} rendering (the reference's tabular entry)",
@@ -209,6 +220,62 @@ fn render_half_cell(half: &crate::model::HalfCell) -> Result<String, crate::Pars
         .map(|m| render_node(&Node::Molecule(m.clone())))
         .collect::<Result<Vec<_>, crate::ParseError>>()?;
     Ok(parts.join(" | "))
+}
+
+// -- polymers and biologics (grammar v0.14.0, asciichem-ruby#353) --------
+
+/// Polymer repeat units render as `[ … ]<sub>n</sub>` joined by the
+/// adduct connective (the reference's `visit_polymer`).
+fn render_polymer(polymer: &crate::model::Polymer) -> Result<String, crate::ParseError> {
+    let mut parts = vec![r#"<span class="asciichem-polymer">"#.to_string()];
+    if let Some(name) = &polymer.name {
+        parts.push(format!(
+            r#"<span class="asciichem-name">[{}]</span>"#,
+            escape(name)
+        ));
+    }
+    let fallback = polymer.param("n").map(str::to_string);
+    let mut units = Vec::new();
+    for block in &polymer.blocks {
+        units.push(format!(
+            "[{}]{}",
+            render_block_body(block)?,
+            block_subscript(block, fallback.as_deref())
+        ));
+    }
+    parts.push(units.join("&middot;"));
+    parts.push("</span>".to_string());
+    Ok(parts.concat())
+}
+
+fn render_block_body(block: &crate::model::PolymerBlock) -> Result<String, crate::ParseError> {
+    let mut out = String::new();
+    for node in &block.nodes {
+        out.push_str(&render_node(node)?);
+    }
+    Ok(out)
+}
+
+fn block_subscript(block: &crate::model::PolymerBlock, fallback: Option<&str>) -> String {
+    match block.count.as_deref().or(fallback) {
+        Some(subscript) => format!("<sub>{}</sub>", escape(subscript)),
+        None => String::new(),
+    }
+}
+
+/// `<span class="kind">[name]token-token-…</span>` — the sequence row
+/// in chemical order (the reference's `sequence_span`).
+fn sequence_span(css_class: &str, name: Option<&str>, tokens: &[String]) -> String {
+    let mut parts = vec![format!(r#"<span class="{css_class}">"#)];
+    if let Some(name) = name {
+        parts.push(format!(
+            r#"<span class="asciichem-name">[{}]</span>"#,
+            escape(name)
+        ));
+    }
+    parts.push(escape(&tokens.join("-")));
+    parts.push("</span>".to_string());
+    parts.concat()
 }
 
 fn render_terms(nodes: &[Node]) -> Result<String, crate::ParseError> {

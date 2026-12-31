@@ -8,15 +8,22 @@ use std::collections::HashMap;
 use parsanol::portable::transform::Value;
 
 use crate::model::{
-    Adduct, Atom, Bond, Calculation, CalculationProperty, Cell, Conditions, Crystal, Electron,
-    ElectronConfiguration, Flow, Group, HalfCell, Identifier, Mechanism, MechanismStep, Molecule,
-    Name, Node, Reaction, ReactionCascade, Spectrum, SpectrumPeak, ZMatrix, ZRow,
+    nucleic_bases, nucleic_other_base, ruby_inspect, Adduct, Atom, Bond, Calculation,
+    CalculationProperty, Cell, Conditions, Crystal, Electron, ElectronConfiguration, Flow, Group,
+    HalfCell, Identifier, Mechanism, MechanismStep, Molecule, Name, Node, NucleicAcid, NucleicBase,
+    Peptide, PeptideResidue, Polymer, PolymerBlock, Reaction, ReactionCascade, Spectrum,
+    SpectrumPeak, ZMatrix, ZRow, NUCLEIC_DEFAULT_DIRECTION, NUCLEIC_DIRECTIONS,
+    PEPTIDE_DEFAULT_DIRECTION, PEPTIDE_DIRECTIONS, PEPTIDE_PREFIX_MODIFIERS, PEPTIDE_RESIDUE_CODES,
+    PEPTIDE_SUFFIX_MODIFIERS, POLYMER_PARAM_ORDER,
 };
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum BuildError {
     Unsupported(String),
     Malformed(String),
+    /// A semantic validation rejection from a builder rule — the
+    /// reference's `ParseError`. Displayed verbatim.
+    Invalid(String),
 }
 
 impl std::fmt::Display for BuildError {
@@ -26,6 +33,7 @@ impl std::fmt::Display for BuildError {
                 write!(f, "not yet supported in the Rust core: {what}")
             }
             BuildError::Malformed(what) => write!(f, "malformed capture tree: {what}"),
+            BuildError::Invalid(what) => write!(f, "{what}"),
         }
     }
 }
@@ -146,6 +154,15 @@ pub fn build_node(value: &Value) -> Result<Node> {
     }
     if let Some(zmatrix) = hash.get("zmatrix_node") {
         return build_zmatrix(zmatrix);
+    }
+    if let Some(polymer) = hash.get("polymer_node") {
+        return build_polymer(polymer);
+    }
+    if let Some(peptide) = hash.get("peptide_node") {
+        return build_peptide(peptide);
+    }
+    if let Some(nucleic) = hash.get("nucleic_node") {
+        return build_nucleic(nucleic);
     }
     if hash.contains_key("open_bracket") && hash.contains_key("group_nodes") {
         return build_group(hash);
@@ -1112,6 +1129,497 @@ fn parse_flow_endpoint(text: &str) -> (String, Option<String>) {
     } else {
         (text.to_string(), None)
     }
+}
+
+// -- polymers and biologics (grammar v0.14.0, asciichem-ruby#353) --------
+
+/// The capture hash of a keyword construct (`polymer_node` and kin):
+/// a hash of the named captures, or `None` for anything else (the bare
+/// keyword literal — the reference's `data.is_a?(Hash) ? data : {}`,
+/// every capture reading as absent).
+fn construct_captures(value: &Value) -> Option<&HashMap<String, Value>> {
+    match value {
+        Value::Hash(hash) => Some(hash),
+        _ => None,
+    }
+}
+
+/// The authored value of one parsed parameter (first match wins — the
+/// parameter list holds unique keys).
+fn param_value<'a>(params: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    params
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+/// `key=value` params over a fixed key set (the reference's
+/// `parse_named_params`): trimmed, authored order kept, every value
+/// required. An unknown key is a ParseError — never silently dropped.
+fn parse_named_params(
+    params: Option<&str>,
+    kind: &str,
+    allowed: &[&str],
+) -> Result<Vec<(String, String)>> {
+    let Some(params) = params else {
+        return Ok(Vec::new());
+    };
+    let mut memo: Vec<(String, String)> = Vec::new();
+    for pair in params.split(',') {
+        let text = pair.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let (key, value) = match text.split_once('=') {
+            Some((key, value)) => (key.trim().to_string(), Some(value.trim())),
+            None => (text.trim().to_string(), None),
+        };
+        if key.is_empty() || value.is_none() {
+            return Err(BuildError::Invalid(format!(
+                "{kind} parameter {} must be written as key=value",
+                ruby_inspect(text)
+            )));
+        }
+        if !allowed.contains(&key.as_str()) {
+            return Err(BuildError::Invalid(format!(
+                "{kind} parameter {} is not supported (allowed: {})",
+                ruby_inspect(&key),
+                allowed.join(", ")
+            )));
+        }
+        let value = value.unwrap_or_default().trim();
+        if value.is_empty() {
+            return Err(BuildError::Invalid(format!(
+                "{kind} parameter {} has an empty value",
+                ruby_inspect(&key)
+            )));
+        }
+        // Ruby Hash semantics: a duplicate key keeps its original
+        // position and takes the latest value.
+        match memo.iter_mut().find(|(existing, _)| *existing == key) {
+            Some((_, existing)) => *existing = value.to_string(),
+            None => memo.push((key, value.to_string())),
+        }
+    }
+    Ok(memo)
+}
+
+/// Builds a Polymer from grammar captures (the reference's
+/// `PolymerBuilder`): `key=value` params over the authorable parameter
+/// set, and a body that is either one repeat-unit fragment (parsed as
+/// AsciiChem) or a `block[Name](n=Count){...}` list joined by the
+/// adduct ` . ` connective at brace depth 0.
+fn build_polymer(value: &Value) -> Result<Node> {
+    let (name, params_raw, body) = match construct_captures(value) {
+        Some(hash) => (
+            strip_value(hash.get("polymer_name")),
+            strip_value(hash.get("polymer_params")),
+            strip_value(hash.get("polymer_body")),
+        ),
+        None => (None, None, None),
+    };
+    let params = parse_named_params(params_raw.as_deref(), "polymer", &POLYMER_PARAM_ORDER)?;
+    let blocks = parse_polymer_blocks(body.as_deref())?;
+    Ok(Node::Polymer(Polymer {
+        name,
+        params,
+        blocks,
+    }))
+}
+
+fn parse_polymer_blocks(body: Option<&str>) -> Result<Vec<PolymerBlock>> {
+    let Some(body) = body else {
+        return Err(BuildError::Invalid(
+            "polymer body is required: give a repeat unit or block[...] list".into(),
+        ));
+    };
+    let body = body.trim();
+    if body.starts_with("block") {
+        let mut blocks = Vec::new();
+        for part in split_polymer_blocks(body)? {
+            blocks.push(parse_polymer_block(&part)?);
+        }
+        return Ok(blocks);
+    }
+    Ok(vec![PolymerBlock {
+        name: None,
+        count: None,
+        nodes: repeat_unit_nodes(body)?,
+    }])
+}
+
+/// Splits the block list on the ` . ` connective only at brace depth 0,
+/// so a repeat unit's own braces never split a block.
+fn split_polymer_blocks(body: &str) -> Result<Vec<String>> {
+    const SEPARATOR: &str = " . ";
+    let mut parts = Vec::new();
+    let mut depth: i64 = 0;
+    let mut start = 0usize;
+    let mut index = 0usize;
+    let bytes = body.as_bytes();
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {
+                if depth == 0 && bytes[index..].starts_with(SEPARATOR.as_bytes()) {
+                    parts.push(body[start..index].trim().to_string());
+                    index += SEPARATOR.len();
+                    start = index;
+                    continue;
+                }
+            }
+        }
+        index += 1;
+    }
+    parts.push(body[start..].trim().to_string());
+    if parts.iter().any(|part| part.is_empty()) {
+        return Err(BuildError::Invalid(
+            "polymer block list has an empty block".into(),
+        ));
+    }
+    Ok(parts)
+}
+
+/// One `block[NAME](n=COUNT){REPEAT UNIT}` entry: the reference's
+/// `BLOCK_PATTERN = \Ablock(?:\[([^\]]*)\])?(?:\(([^)]*)\))?\{(.*)\}\z/m`.
+fn parse_polymer_block(part: &str) -> Result<PolymerBlock> {
+    let malformed = || {
+        BuildError::Invalid(format!(
+            "malformed polymer block {} (expected block[NAME](n=COUNT){{REPEAT UNIT}})",
+            ruby_inspect(part)
+        ))
+    };
+    let Some(mut rest) = part.strip_prefix("block") else {
+        return Err(malformed());
+    };
+    let mut name: Option<&str> = None;
+    if let Some(after) = rest.strip_prefix('[') {
+        let Some(close) = after.find(']') else {
+            return Err(malformed());
+        };
+        name = Some(&after[..close]);
+        rest = &after[close + 1..];
+    }
+    let mut params: Option<&str> = None;
+    if let Some(after) = rest.strip_prefix('(') {
+        let Some(close) = after.find(')') else {
+            return Err(malformed());
+        };
+        params = Some(&after[..close]);
+        rest = &after[close + 1..];
+    }
+    let Some(after) = rest.strip_prefix('{') else {
+        return Err(malformed());
+    };
+    let Some(body) = after.strip_suffix('}') else {
+        return Err(malformed());
+    };
+    Ok(PolymerBlock {
+        name: strip_value_str(name),
+        count: parse_block_count(params)?,
+        nodes: repeat_unit_nodes(body.trim())?,
+    })
+}
+
+/// `strip_value` over a plain `&str` (empty/whitespace reads as
+/// absent).
+fn strip_value_str(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Block params: only `n=<count>` is supported (the linter validates
+/// the count value); any other key is rejected. A pair without `=`
+/// carries a nil value; `k=` keeps the empty string (the reference's
+/// `parse_params`).
+fn parse_block_count(params: Option<&str>) -> Result<Option<String>> {
+    let Some(params) = strip_value_str(params) else {
+        return Ok(None);
+    };
+    let mut count: Option<String> = None;
+    for pair in params.split(',') {
+        let (key, value) = match pair.trim().split_once('=') {
+            Some((key, value)) => (key.trim(), Some(value.trim())),
+            None => (pair.trim(), None),
+        };
+        if key.is_empty() {
+            continue;
+        }
+        if key != "n" {
+            return Err(BuildError::Invalid(format!(
+                "polymer block parameter {} is not supported (allowed: n)",
+                ruby_inspect(key)
+            )));
+        }
+        match value {
+            None | Some("") => {
+                return Err(BuildError::Invalid(
+                    "polymer block parameter \"n\" has no value".into(),
+                ))
+            }
+            Some(value) => count = Some(value.to_string()),
+        }
+    }
+    Ok(count)
+}
+
+/// The repeat-unit fragment of a polymer block, re-parsed through the
+/// full formula grammar (runs on the CURRENT stack — the deep-stack
+/// worker is single-threaded, so routing the inner parse through
+/// [`crate::parse_nodes`] from a worker-driven build would deadlock).
+fn repeat_unit_nodes(body: &str) -> Result<Vec<Node>> {
+    if body.is_empty() {
+        return Err(BuildError::Invalid("polymer repeat unit is empty".into()));
+    }
+    crate::parse_nodes_direct(body).map_err(|error| BuildError::Invalid(error.message))
+}
+
+fn peptide_body_required() -> BuildError {
+    BuildError::Invalid("peptide body is required: give a residue sequence".into())
+}
+
+/// Builds a Peptide from grammar captures (the reference's
+/// `PeptideBuilder`): parameters `direction` (N->C default, or C->N),
+/// `N` and `C` terminal caps; the body is a `-`-separated residue
+/// sequence with prefix (`D-Ala`, `Ac-Ala`) and suffix (`Ala-NH2`)
+/// modifications.
+fn build_peptide(value: &Value) -> Result<Node> {
+    let (name, params_raw, body) = match construct_captures(value) {
+        Some(hash) => (
+            strip_value(hash.get("peptide_name")),
+            strip_value(hash.get("peptide_params")),
+            strip_value(hash.get("peptide_body")),
+        ),
+        None => (None, None, None),
+    };
+    let params = parse_named_params(params_raw.as_deref(), "peptide", &["direction", "N", "C"])?;
+    let direction = param_value(&params, "direction")
+        .unwrap_or(PEPTIDE_DEFAULT_DIRECTION)
+        .to_string();
+    if !PEPTIDE_DIRECTIONS.contains(&direction.as_str()) {
+        return Err(BuildError::Invalid(format!(
+            "peptide direction {} is not supported (allowed: {})",
+            ruby_inspect(&direction),
+            PEPTIDE_DIRECTIONS.join(", ")
+        )));
+    }
+    let residues = parse_peptide_residues(body.as_deref())?;
+    Ok(Node::Peptide(Peptide {
+        name,
+        direction,
+        n_cap: param_value(&params, "N").map(str::to_string),
+        c_cap: param_value(&params, "C").map(str::to_string),
+        residues,
+    }))
+}
+
+fn parse_peptide_residues(body: Option<&str>) -> Result<Vec<PeptideResidue>> {
+    let Some(body) = body else {
+        return Err(peptide_body_required());
+    };
+    let mut residues: Vec<PeptideResidue> = Vec::new();
+    let mut pending_prefix: Option<String> = None;
+    for (index, raw) in body.split('-').enumerate() {
+        let token = raw.trim();
+        if token.is_empty() {
+            return Err(BuildError::Invalid(format!(
+                "peptide sequence has an empty residue token (position {})",
+                index + 1
+            )));
+        }
+        pending_prefix = consume_peptide_token(token, &mut residues, pending_prefix)?;
+    }
+    if let Some(prefix) = pending_prefix {
+        return Err(BuildError::Invalid(format!(
+            "peptide residue modifier {} has no residue",
+            ruby_inspect(&prefix)
+        )));
+    }
+    if residues.is_empty() {
+        return Err(BuildError::Invalid("peptide sequence is empty".into()));
+    }
+    Ok(residues)
+}
+
+fn consume_peptide_token(
+    token: &str,
+    residues: &mut Vec<PeptideResidue>,
+    pending_prefix: Option<String>,
+) -> Result<Option<String>> {
+    if PEPTIDE_RESIDUE_CODES.contains(&token) {
+        residues.push(PeptideResidue {
+            code: token.to_string(),
+            modification: pending_prefix,
+        });
+        return Ok(None);
+    }
+    if PEPTIDE_PREFIX_MODIFIERS.contains(&token) {
+        if let Some(prefix) = pending_prefix {
+            return Err(BuildError::Invalid(format!(
+                "peptide residue modifier {} has no residue before {}",
+                ruby_inspect(&prefix),
+                ruby_inspect(token)
+            )));
+        }
+        return Ok(Some(token.to_string()));
+    }
+    if PEPTIDE_SUFFIX_MODIFIERS.contains(&token) {
+        attach_peptide_suffix(residues, token)?;
+        return Ok(pending_prefix);
+    }
+    let modifiers: Vec<&str> = PEPTIDE_PREFIX_MODIFIERS
+        .iter()
+        .chain(PEPTIDE_SUFFIX_MODIFIERS.iter())
+        .copied()
+        .collect();
+    Err(BuildError::Invalid(format!(
+        "unknown peptide residue {} (expected a three-letter IUPAC code such as Ala, Gly, Ser, or a modifier {})",
+        ruby_inspect(token),
+        modifiers.join(", ")
+    )))
+}
+
+fn attach_peptide_suffix(residues: &mut [PeptideResidue], token: &str) -> Result<()> {
+    let Some(previous) = residues.last_mut() else {
+        return Err(BuildError::Invalid(format!(
+            "peptide suffix modifier {} has no preceding residue",
+            ruby_inspect(token)
+        )));
+    };
+    if let Some(existing) = &previous.modification {
+        return Err(BuildError::Invalid(format!(
+            "peptide residue {} already carries modification {}; cannot also attach suffix {}",
+            previous.code,
+            ruby_inspect(existing),
+            ruby_inspect(token)
+        )));
+    }
+    previous.modification = Some(token.to_string());
+    Ok(())
+}
+
+/// Builds a NucleicAcid from grammar captures (the reference's
+/// `NucleicBuilder`): parameters `direction` (5->3 default, or 3->5),
+/// `N` and `C` terminal caps; the body is a `-`-separated base
+/// sequence with `C(m6A)` modifications. The alphabet kind (DNA or
+/// RNA) comes from the name when it declares one, else from the bases.
+fn build_nucleic(value: &Value) -> Result<Node> {
+    let (name, params_raw, body) = match construct_captures(value) {
+        Some(hash) => (
+            strip_value(hash.get("nucleic_name")),
+            strip_value(hash.get("nucleic_params")),
+            strip_value(hash.get("nucleic_body")),
+        ),
+        None => (None, None, None),
+    };
+    let params = parse_named_params(params_raw.as_deref(), "nucleic", &["direction", "N", "C"])?;
+    let direction = param_value(&params, "direction")
+        .unwrap_or(NUCLEIC_DEFAULT_DIRECTION)
+        .to_string();
+    if !NUCLEIC_DIRECTIONS.contains(&direction.as_str()) {
+        return Err(BuildError::Invalid(format!(
+            "nucleic direction {} is not supported (allowed: {})",
+            ruby_inspect(&direction),
+            NUCLEIC_DIRECTIONS.join(", ")
+        )));
+    }
+    let bases = parse_nucleic_bases(body.as_deref())?;
+    let codes: Vec<String> = bases.iter().map(|base| base.code.clone()).collect();
+    let kind = NucleicAcid::infer_kind(name.as_deref(), &codes);
+    validate_nucleic_bases(&bases, &kind, name.as_deref())?;
+    Ok(Node::NucleicAcid(NucleicAcid {
+        name,
+        kind,
+        direction,
+        n_cap: param_value(&params, "N").map(str::to_string),
+        c_cap: param_value(&params, "C").map(str::to_string),
+        bases,
+    }))
+}
+
+fn parse_nucleic_bases(body: Option<&str>) -> Result<Vec<NucleicBase>> {
+    let Some(body) = body else {
+        return Err(BuildError::Invalid(
+            "nucleic body is required: give a base sequence".into(),
+        ));
+    };
+    let mut bases = Vec::new();
+    for (index, raw) in body.split('-').enumerate() {
+        bases.push(parse_nucleic_base(raw.trim(), index)?);
+    }
+    if bases.is_empty() {
+        return Err(BuildError::Invalid("nucleic acid sequence is empty".into()));
+    }
+    Ok(bases)
+}
+
+/// One base token: `TOKEN_PATTERN = \A([ACGTU])(?:\(([^()]+)\))?\z`
+/// with the modification trimmed (whitespace-only reads as absent).
+fn parse_nucleic_base(token: &str, index: usize) -> Result<NucleicBase> {
+    if token.is_empty() {
+        return Err(BuildError::Invalid(format!(
+            "nucleic acid sequence has an empty base token (position {})",
+            index + 1
+        )));
+    }
+    let invalid = || {
+        BuildError::Invalid(format!(
+            "invalid nucleic acid base token {} (expected A, C, G, T or U, optionally with a modification such as C(m6A))",
+            ruby_inspect(token)
+        ))
+    };
+    let mut chars = token.chars();
+    let Some(code) = chars.next() else {
+        return Err(invalid());
+    };
+    if !matches!(code, 'A' | 'C' | 'G' | 'T' | 'U') {
+        return Err(invalid());
+    }
+    let rest: String = chars.collect();
+    let modification = if rest.is_empty() {
+        None
+    } else {
+        let Some(inner) = rest
+            .strip_prefix('(')
+            .and_then(|inner| inner.strip_suffix(')'))
+        else {
+            return Err(invalid());
+        };
+        if inner.is_empty() || inner.contains('(') || inner.contains(')') {
+            return Err(invalid());
+        }
+        let trimmed = inner.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    };
+    Ok(NucleicBase {
+        code: code.to_string(),
+        modification,
+    })
+}
+
+fn validate_nucleic_bases(bases: &[NucleicBase], kind: &str, name: Option<&str>) -> Result<()> {
+    for base in bases {
+        if NucleicAcid::base_allowed(kind, &base.code) {
+            continue;
+        }
+        let allowed = nucleic_bases(kind).unwrap_or(&[]).join(", ");
+        let label = match name {
+            Some(name) => format!("nucleic[{name}]"),
+            None => "nucleic".to_string(),
+        };
+        if Some(base.code.as_str()) == nucleic_other_base(kind) {
+            return Err(BuildError::Invalid(format!(
+                "{label} does not accept base {} (mixed alphabets: {kind} accepts {allowed})",
+                base.code
+            )));
+        }
+        return Err(BuildError::Invalid(format!(
+            "{label} has invalid base {} (allowed: {allowed})",
+            ruby_inspect(&base.code)
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

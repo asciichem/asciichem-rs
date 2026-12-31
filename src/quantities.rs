@@ -231,6 +231,9 @@ fn node_kind_name(node: &Node) -> &'static str {
         Node::Spectrum(_) => "Spectrum",
         Node::Calculation(_) => "Calculation",
         Node::ZMatrix(_) => "ZMatrix",
+        Node::Polymer(_) => "Polymer",
+        Node::Peptide(_) => "Peptide",
+        Node::NucleicAcid(_) => "NucleicAcid",
         Node::EmbeddedMath(_) => "EmbeddedMath",
         Node::Text(_) => "Text",
     }

@@ -35,6 +35,33 @@ pub struct Identity {
     pub inchikey: String,
 }
 
+/// The documented kind name when the node has no InChI form
+/// ("polymer", "peptide", "nucleic-acid"), else `None` — the
+/// reference's `AsciiChem::Inchi.not_inchi_able_kind`
+/// (asciichem-ruby#353): a polymer (unspecified degree of
+/// polymerization, block copolymers) has no InChI layer; peptides and
+/// nucleic acids derive identity from the sequence digest, not a forged
+/// InChI. Rejection is by explicit error, never a silent nil or a
+/// fabricated string.
+pub fn not_inchi_able_kind(node: &model::Node) -> Option<&'static str> {
+    match node {
+        model::Node::Polymer(_) => Some("polymer"),
+        model::Node::Peptide(_) => Some("peptide"),
+        model::Node::NucleicAcid(_) => Some("nucleic-acid"),
+        _ => None,
+    }
+}
+
+/// Raises the `not InChI-able: <kind>` error for nodes that have no
+/// InChI form; a no-op for InChI-able nodes (the reference's
+/// `Inchi.reject_not_inchi_able!`).
+pub fn reject_not_inchi_able(node: &model::Node) -> Result<(), chemomer::Error> {
+    match not_inchi_able_kind(node) {
+        Some(kind) => Err(chemomer::Error::new(format!("not InChI-able: {kind}"))),
+        None => Ok(()),
+    }
+}
+
 /// Derives the identity of a V2000 molfile — the engine seam itself.
 /// Every runtime's identity seam is this shape: molfile in, the three
 /// identity strings out.

@@ -735,6 +735,9 @@ fn segments_for_node(node: &Node) -> Vec<Segment> {
             // crystal)) — one line here.
             vec![seg(node.to_string(), 0.0)]
         }
+        Node::Polymer(polymer) => vec![seg(polymer_glyph(polymer), 0.0)],
+        Node::Peptide(peptide) => vec![seg(peptide.sequence_tokens().join("-"), 0.0)],
+        Node::NucleicAcid(node) => vec![seg(node.sequence_tokens().join("-"), 0.0)],
         Node::Spectrum(_) | Node::Calculation(_) | Node::ZMatrix(_) => {
             // The reference renders constructs without a natural 2D
             // form through the canonical text (Formatter.render(:text,
@@ -755,6 +758,26 @@ fn push_conditions(segments: &mut Vec<Segment>, conditions: Option<&model::Condi
     if let Some(below) = &conds.below {
         segments.push(seg(format!("[{below}]"), 12.0));
     }
+}
+
+/// The linear SVG glyph text for a polymer: `[body]_subscript` per
+/// block (the block count, else the polymer's n), blocks joined by the
+/// adduct `·` (the reference's SVG `visit_polymer`).
+fn polymer_glyph(polymer: &model::Polymer) -> String {
+    let fallback = polymer.param("n").map(str::to_string);
+    polymer
+        .blocks
+        .iter()
+        .map(|block| {
+            let body: String = block.nodes.iter().map(|node| node.to_string()).collect();
+            let subscript = block.count.as_deref().or(fallback.as_deref());
+            match subscript {
+                Some(subscript) => format!("[{body}]_{subscript}"),
+                None => format!("[{body}]"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn atom_segments(atom: &model::Atom) -> Vec<Segment> {

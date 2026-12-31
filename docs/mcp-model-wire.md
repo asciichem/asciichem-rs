@@ -34,6 +34,9 @@ omitted when absent. Full JSON Schemas live in
 | `spectrum` | optional `technique`, `params` (string map); `peaks`: array of `{position, intensity, multiplicity, assignment}` |
 | `calculation` | optional `method`, `basis`; `properties`: array of `{title, value, units}` |
 | `zmatrix` | `rows`: array of `{atom, ref1, distance, ref2, angle, ref3, dihedral}` |
+| `polymer` | optional `name`, `params` (string map: `n`, `head`, `tail`, `dispersity`, `tacticity`, `type`, `ratio`); `blocks`: array of `{name?, count?, nodes}` |
+| `peptide` | optional `name`, `direction` (`N->C`\|`C->N`), `N`, `C`; `residues`: array of `{code, modification?}` |
+| `nucleic-acid` | optional `name`, `kind` (`DNA`\|`RNA`), `direction` (`5->3`\|`3->5`), `N`, `C`; `bases`: array of `{code, modification?}` |
 
 `mechanism` step flows carry `source` / `target` endpoint text (verbatim
 markers, or `:N` for an atom-map reference) plus the optional

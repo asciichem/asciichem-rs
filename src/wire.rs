@@ -117,6 +117,24 @@ pub enum ZMatrixTag {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolymerTag {
+    #[serde(rename = "polymer")]
+    Polymer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PeptideTag {
+    #[serde(rename = "peptide")]
+    Peptide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NucleicAcidTag {
+    #[serde(rename = "nucleic-acid")]
+    NucleicAcid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ElectronTag {
     #[serde(rename = "electron")]
     Electron,
@@ -151,6 +169,9 @@ pub enum WireNode {
     Spectrum(Spectrum),
     Calculation(Calculation),
     ZMatrix(ZMatrix),
+    Polymer(Polymer),
+    Peptide(Peptide),
+    NucleicAcid(NucleicAcid),
 }
 
 impl WireNode {
@@ -176,6 +197,9 @@ impl WireNode {
             WireNode::Spectrum(_) => "spectrum",
             WireNode::Calculation(_) => "calculation",
             WireNode::ZMatrix(_) => "zmatrix",
+            WireNode::Polymer(_) => "polymer",
+            WireNode::Peptide(_) => "peptide",
+            WireNode::NucleicAcid(_) => "nucleic-acid",
         }
     }
 }
@@ -490,6 +514,90 @@ pub struct ZMatrix {
     pub rows: Vec<ZRow>,
 }
 
+/// One repeat-unit block of a polymer wire node: the authored
+/// optional name and block count, and the repeat-unit fragment nodes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PolymerBlock {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<String>,
+    #[serde(default)]
+    pub nodes: Vec<WireNode>,
+}
+
+/// The v1 polymer wire node: `{type:"polymer", name?, params?,
+/// blocks:[{name?, count?, nodes:[...]}]}`. `params` keeps the authored
+/// key order (the ordered JSON map); an empty map is omitted per the
+/// schema's optional `params`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Polymer {
+    #[serde(rename = "type")]
+    pub tag: PolymerTag,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    pub blocks: Vec<PolymerBlock>,
+}
+
+/// One peptide residue: the three-letter IUPAC code and the optional
+/// modification prefix/suffix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PeptideResidue {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modification: Option<String>,
+}
+
+/// The v1 peptide wire node: `{type:"peptide", name?, direction, N?,
+/// C?, residues:[{code, modification?}]}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Peptide {
+    #[serde(rename = "type")]
+    pub tag: PeptideTag,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
+    pub n_cap: Option<String>,
+    #[serde(rename = "C", default, skip_serializing_if = "Option::is_none")]
+    pub c_cap: Option<String>,
+    #[serde(default)]
+    pub residues: Vec<PeptideResidue>,
+}
+
+/// One nucleic-acid base: the one-letter code and the optional
+/// modified-nucleoside modifier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NucleicBase {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modification: Option<String>,
+}
+
+/// The v1 nucleic-acid wire node: `{type:"nucleic-acid", name?, kind,
+/// direction, N?, C?, bases:[{code, modification?}]}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NucleicAcid {
+    #[serde(rename = "type")]
+    pub tag: NucleicAcidTag,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(rename = "N", default, skip_serializing_if = "Option::is_none")]
+    pub n_cap: Option<String>,
+    #[serde(rename = "C", default, skip_serializing_if = "Option::is_none")]
+    pub c_cap: Option<String>,
+    #[serde(default)]
+    pub bases: Vec<NucleicBase>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum WireError {
     Unsupported(String),
@@ -584,6 +692,9 @@ fn node_to_wire(node: &Node) -> Result<WireNode> {
         Node::Spectrum(spectrum) => WireNode::Spectrum(spectrum_to_wire(spectrum)),
         Node::Calculation(calc) => WireNode::Calculation(calculation_to_wire(calc)),
         Node::ZMatrix(zmatrix) => WireNode::ZMatrix(zmatrix_to_wire(zmatrix)),
+        Node::Polymer(polymer) => WireNode::Polymer(polymer_to_wire(polymer)?),
+        Node::Peptide(peptide) => WireNode::Peptide(peptide_to_wire(peptide)),
+        Node::NucleicAcid(node) => WireNode::NucleicAcid(nucleic_acid_to_wire(node)),
     })
 }
 
@@ -1003,7 +1114,145 @@ pub fn node_from_wire(wire: &WireNode) -> Result<Node> {
                 })
                 .collect(),
         }),
+        WireNode::Polymer(polymer) => polymer_from_wire(polymer)?,
+        WireNode::Peptide(peptide) => Node::Peptide(model::Peptide {
+            name: peptide.name.clone(),
+            direction: peptide
+                .direction
+                .clone()
+                .unwrap_or_else(|| model::PEPTIDE_DEFAULT_DIRECTION.to_string()),
+            n_cap: peptide.n_cap.clone(),
+            c_cap: peptide.c_cap.clone(),
+            residues: peptide
+                .residues
+                .iter()
+                .map(|residue| model::PeptideResidue {
+                    code: residue.code.clone(),
+                    modification: residue.modification.clone(),
+                })
+                .collect(),
+        }),
+        WireNode::NucleicAcid(node) => Node::NucleicAcid(model::NucleicAcid {
+            name: node.name.clone(),
+            kind: node.kind.clone().unwrap_or_else(|| "DNA".to_string()),
+            direction: node
+                .direction
+                .clone()
+                .unwrap_or_else(|| model::NUCLEIC_DEFAULT_DIRECTION.to_string()),
+            n_cap: node.n_cap.clone(),
+            c_cap: node.c_cap.clone(),
+            bases: node
+                .bases
+                .iter()
+                .map(|base| model::NucleicBase {
+                    code: base.code.clone(),
+                    modification: base.modification.clone(),
+                })
+                .collect(),
+        }),
     })
+}
+
+/// Model → wire: the polymer node with its authored params map and
+/// block list (only authored keys ride the wire; the empty map is
+/// omitted per the schema's optional `params`).
+fn polymer_to_wire(polymer: &model::Polymer) -> Result<Polymer> {
+    let mut blocks = Vec::with_capacity(polymer.blocks.len());
+    for block in &polymer.blocks {
+        blocks.push(PolymerBlock {
+            name: block.name.clone(),
+            count: block.count.clone(),
+            nodes: block
+                .nodes
+                .iter()
+                .map(node_to_wire)
+                .collect::<Result<Vec<_>>>()?,
+        });
+    }
+    Ok(Polymer {
+        tag: PolymerTag::Polymer,
+        name: polymer.name.clone(),
+        params: polymer
+            .params
+            .iter()
+            .map(|(key, value)| (key.clone(), serde_json::Value::String(value.clone())))
+            .collect(),
+        blocks,
+    })
+}
+
+/// Wire → model: the polymer node; a missing `blocks` list reads as
+/// empty, params keep their wire order.
+fn polymer_from_wire(polymer: &Polymer) -> Result<Node> {
+    let mut blocks = Vec::with_capacity(polymer.blocks.len());
+    for block in &polymer.blocks {
+        let nodes = block
+            .nodes
+            .iter()
+            .map(node_from_wire)
+            .collect::<Result<Vec<_>>>()?;
+        blocks.push(model::PolymerBlock {
+            name: block.name.clone(),
+            count: block.count.clone(),
+            nodes,
+        });
+    }
+    Ok(Node::Polymer(model::Polymer {
+        name: polymer.name.clone(),
+        params: polymer
+            .params
+            .iter()
+            .map(|(key, value)| (key.clone(), json_value_string(value)))
+            .collect(),
+        blocks,
+    }))
+}
+
+/// The reference's `value.to_s` on a wire params value: strings pass
+/// through, `null` reads as empty.
+fn json_value_string(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn peptide_to_wire(peptide: &model::Peptide) -> Peptide {
+    Peptide {
+        tag: PeptideTag::Peptide,
+        name: peptide.name.clone(),
+        direction: Some(peptide.direction.clone()),
+        n_cap: peptide.n_cap.clone(),
+        c_cap: peptide.c_cap.clone(),
+        residues: peptide
+            .residues
+            .iter()
+            .map(|residue| PeptideResidue {
+                code: residue.code.clone(),
+                modification: residue.modification.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn nucleic_acid_to_wire(node: &model::NucleicAcid) -> NucleicAcid {
+    NucleicAcid {
+        tag: NucleicAcidTag::NucleicAcid,
+        name: node.name.clone(),
+        kind: Some(node.kind.clone()),
+        direction: Some(node.direction.clone()),
+        n_cap: node.n_cap.clone(),
+        c_cap: node.c_cap.clone(),
+        bases: node
+            .bases
+            .iter()
+            .map(|base| NucleicBase {
+                code: base.code.clone(),
+                modification: base.modification.clone(),
+            })
+            .collect(),
+    }
 }
 
 fn molecule_from_wire(mol: &Molecule) -> Result<model::Molecule> {

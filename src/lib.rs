@@ -70,6 +70,7 @@ pub mod cif;
 pub mod citation;
 pub mod cli;
 pub mod cml;
+pub mod helm;
 pub mod html;
 pub mod identifiers;
 pub mod identity;
