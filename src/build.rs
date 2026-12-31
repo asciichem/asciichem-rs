@@ -413,9 +413,9 @@ fn build_half_cell(value: &Value) -> Result<HalfCell> {
     if let Some(Value::Array(items)) = hash.get("rest") {
         for item in items {
             let entry = expect_hash(item)?;
-            let molecule = entry
-                .get("molecule")
-                .ok_or_else(|| BuildError::Malformed("half cell species without a molecule".into()))?;
+            let molecule = entry.get("molecule").ok_or_else(|| {
+                BuildError::Malformed("half cell species without a molecule".into())
+            })?;
             species.push(build_molecule_from_hash(expect_hash(molecule)?)?);
         }
     }

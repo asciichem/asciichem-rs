@@ -7,9 +7,9 @@ use asciichem::latex::render_formula as render_latex;
 use asciichem::linter;
 use asciichem::mathml::render_formula as render_mathml;
 use asciichem::model::{Cell, Electron, HalfCell, Molecule, Node, Reaction};
+use asciichem::parse_nodes;
 use asciichem::svg::render_linear_formula as render_svg;
 use asciichem::wire::{from_model_json, to_model_json};
-use asciichem::parse_nodes;
 
 fn text(nodes: &[Node]) -> String {
     nodes
@@ -145,7 +145,9 @@ fn unbalanced_half_reaction_charge_flagged() {
         .map(|d| d.message)
         .collect();
     assert!(
-        messages.iter().any(|m| m.contains("charge is not balanced")),
+        messages
+            .iter()
+            .any(|m| m.contains("charge is not balanced")),
         "got {messages:?}"
     );
 }

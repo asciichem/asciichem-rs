@@ -1592,7 +1592,8 @@ fn read_participant(element: &XNode) -> Result<Node, CmlError> {
         .children
         .iter()
         .any(|child| child.is_core() && child.local == "atomArray");
-    if !has_atom_array && matches!(title, Some(t) if t == "electron" || t.starts_with("electron:")) {
+    if !has_atom_array && matches!(title, Some(t) if t == "electron" || t.starts_with("electron:"))
+    {
         let charge = if title.is_some_and(|t| t.ends_with(":+")) {
             "+"
         } else {

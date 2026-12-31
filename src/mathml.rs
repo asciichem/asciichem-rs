@@ -168,8 +168,8 @@ fn render_node(node: &Node) -> Render<Node_> {
                 mrow.children
                     .push(Node_::Element(Element::text("mn", coef)));
             }
-            let super_node =
-                charge_row(&electron.charge).unwrap_or_else(|| Element::text("mo", &electron.charge));
+            let super_node = charge_row(&electron.charge)
+                .unwrap_or_else(|| Element::text("mo", &electron.charge));
             mrow.children
                 .push(Node_::Element(wrap("msup", Element::mi("e"), super_node)));
             Ok(Node_::Element(mrow))
@@ -341,8 +341,7 @@ fn render_half_cell(half: &crate::model::HalfCell) -> Render<Node_> {
     let mut mrow = Element::new("mrow");
     for (index, species) in half.species.iter().enumerate() {
         if index > 0 {
-            mrow.children
-                .push(Node_::Element(Element::text("mo", "|")));
+            mrow.children.push(Node_::Element(Element::text("mo", "|")));
         }
         mrow.children
             .push(render_node(&Node::Molecule(species.clone()))?);
