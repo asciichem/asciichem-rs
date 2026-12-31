@@ -1957,3 +1957,136 @@ fn molfile_write_contract() {
         failures.join("\n")
     );
 }
+
+#[test]
+fn jcamp_import_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("jcamp-import.json");
+    if !path.is_file() {
+        eprintln!("jcamp-import.json not in the corpus at this pin; skipping");
+        return;
+    }
+    let text = fs::read_to_string(&path).expect("read jcamp-import.json");
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&text).expect("valid jcamp-import JSON");
+    assert!(
+        cases.len() >= 10,
+        "expected the jcamp family, got {} cases",
+        cases.len()
+    );
+    let render = |nodes: &[asciichem::model::Node]| -> String {
+        nodes
+            .iter()
+            .map(|node| node.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut failures = Vec::new();
+    for case in &cases {
+        let id = case
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("<unnamed>");
+        let source = case
+            .get("jcamp")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let parses = case
+            .get("parses")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if parses {
+            match asciichem::jcamp::parse_jcamp(source) {
+                Ok(nodes) => {
+                    let rendered = render(&nodes);
+                    if let Some(expected) = case.get("text").and_then(|value| value.as_str()) {
+                        if rendered != expected {
+                            failures.push(format!("{id}: text {rendered:?} != {expected:?}"));
+                        }
+                    }
+                }
+                Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+            }
+        } else {
+            match asciichem::jcamp::parse_jcamp(source) {
+                Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                Err(error) => {
+                    if let Some(fragments) =
+                        case.get("errorIncludes").and_then(|value| value.as_array())
+                    {
+                        for fragment in fragments {
+                            if let Some(fragment) = fragment.as_str() {
+                                if !error.message.contains(fragment) {
+                                    failures.push(format!(
+                                        "{id}: error {:?} missing {fragment:?}",
+                                        error.message
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} jcamp mismatch(es):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn spectrum_svg_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("spectrum-svg.json");
+    if !path.is_file() {
+        eprintln!("spectrum-svg.json not in the corpus at this pin; skipping");
+        return;
+    }
+    let text = fs::read_to_string(&path).expect("read spectrum-svg.json");
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&text).expect("valid spectrum-svg JSON");
+    assert!(
+        cases.len() >= 3,
+        "expected the spectrum-svg family, got {} cases",
+        cases.len()
+    );
+    let mut failures = Vec::new();
+    for case in &cases {
+        let id = case
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("<unnamed>");
+        let input = case
+            .get("input")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let expected = case
+            .get("spectrumSvg")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        match asciichem::parse_nodes(input) {
+            Ok(nodes) => {
+                let actual = asciichem::svg::render_linear_formula(&nodes);
+                if actual != expected {
+                    failures.push(format!("{id}: svg mismatch"));
+                }
+            }
+            Err(error) => failures.push(format!("{id}: parse error: {error}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} spectrum-svg mismatch(es):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
