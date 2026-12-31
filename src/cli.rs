@@ -29,6 +29,7 @@ use crate::identifiers;
 use crate::linter;
 use crate::model::{Identifier, Node};
 use crate::molfile;
+use crate::quantities;
 use crate::resolver::adapter::{Adapter, Fetch};
 use crate::resolver::cache::Cache;
 use crate::resolver::{Registry, ResolverError};
@@ -78,6 +79,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Balance a reaction (smallest positive integer coefficients)
+    Balance(QuantityArgs),
     /// Resolve a substance and emit a dataset-type Relaton bibitem (XML)
     Cite(CiteArgs),
     /// Convert INPUT to FORMAT (mathml|text|html|latex|svg|structural-svg|model-json|cml|smiles|molfile)
@@ -86,8 +89,12 @@ enum Commands {
     Identity(IdentityArgs),
     /// Run chemistry checks; exit 1 on error, 0 if clean
     Lint(LintArgs),
+    /// Molar mass and exact (monoisotopic, isotope-aware) mass
+    Mass(QuantityArgs),
     /// Run the Model Context Protocol server on stdin/stdout (offline tools + resources)
     Mcp,
+    /// Assign oxidation states from standard rules and charge conservation
+    Oxidation(QuantityArgs),
     /// Parse CML XML and emit AsciiChem text
     #[command(name = "parse-cml", alias = "parse_cml")]
     ParseCml(ParseCmlArgs),
@@ -171,6 +178,19 @@ struct LintArgs {
     /// Output format: text or json
     #[arg(short = 'f', long, default_value = "text")]
     format: String,
+}
+
+#[derive(Debug, Parser)]
+struct QuantityArgs {
+    /// Source text (or '-' for stdin)
+    #[arg(short, long)]
+    input: Option<String>,
+    /// Read source from a file
+    #[arg(short = 'f', long)]
+    file: Option<String>,
+    /// Emit JSON
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -280,11 +300,14 @@ where
         return 0;
     };
     let outcome = match command {
+        Commands::Balance(args) => cmd_balance(&args, out),
         Commands::Cite(args) => cmd_cite(&args, deps, out),
         Commands::Convert(args) => cmd_convert(&args, out),
         Commands::Identity(args) => cmd_identity(&args, out),
         Commands::Lint(args) => cmd_lint(&args, out),
+        Commands::Mass(args) => cmd_mass(&args, out),
         Commands::Mcp => cmd_mcp(out, err),
+        Commands::Oxidation(args) => cmd_oxidation(&args, out),
         Commands::ParseCml(args) => cmd_parse_cml(&args, out),
         Commands::Resolve(args) => cmd_resolve(&args, deps, out),
         Commands::Roundtrip(args) => cmd_roundtrip(&args, out, err),
@@ -460,6 +483,143 @@ pub(crate) fn render(nodes: &[Node], format: &str) -> Result<String, Failure> {
             format!("unknown formatter :{other}"),
         )),
     }
+}
+
+// -- quantities ---------------------------------------------------------
+
+fn quantity_source(args: &QuantityArgs) -> Result<String, Failure> {
+    match source_text(args.input.as_deref(), args.file.as_deref()) {
+        Ok(text) => Ok(text),
+        Err(SourceError::Missing) => Err(failure(
+            1,
+            "Quantities error: ",
+            "provide -i INPUT or -f FILE",
+        )),
+        Err(SourceError::Io(error)) => Err(failure(1, "Quantities error: ", error)),
+    }
+}
+
+fn quantity_failure(error: impl std::fmt::Display) -> Failure {
+    failure(1, "Quantities error: ", error)
+}
+
+fn quantity_nodes(args: &QuantityArgs) -> Result<Vec<Node>, Failure> {
+    let source = quantity_source(args)?;
+    crate::parse_nodes(&source).map_err(quantity_failure)
+}
+
+fn side_payload(nodes: &[Node]) -> Vec<serde_json::Value> {
+    nodes
+        .iter()
+        .map(|node| {
+            let coefficient = match node {
+                Node::Molecule(molecule) => molecule.stoichiometric_coefficient(),
+                _ => 1,
+            };
+            let formula = node
+                .to_string()
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .to_string();
+            serde_json::json!({"formula": formula, "coefficient": coefficient})
+        })
+        .collect()
+}
+
+fn cmd_balance(args: &QuantityArgs, out: &mut dyn Write) -> Result<(), Failure> {
+    let nodes = quantity_nodes(args)?;
+    let balanced = quantities::balance(&nodes).map_err(quantity_failure)?;
+    let text = balanced
+        .iter()
+        .map(Node::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if args.json {
+        let reaction = balanced.iter().find_map(|node| match node {
+            Node::Reaction(reaction) => Some(reaction),
+            _ => None,
+        });
+        let payload = serde_json::json!({
+            "balanced": text,
+            "reactants": reaction
+                .map(|reaction| side_payload(&reaction.reactants))
+                .unwrap_or_default(),
+            "products": reaction
+                .map(|reaction| side_payload(&reaction.products))
+                .unwrap_or_default(),
+        });
+        let rendered = serde_json::to_string_pretty(&payload).map_err(quantity_failure)?;
+        emit(out, &rendered);
+    } else {
+        emit(out, &text);
+    }
+    Ok(())
+}
+
+fn cmd_mass(args: &QuantityArgs, out: &mut dyn Write) -> Result<(), Failure> {
+    let nodes = quantity_nodes(args)?;
+    let result = quantities::mass(&nodes).map_err(quantity_failure)?;
+    if args.json {
+        let composition: Vec<serde_json::Value> = result
+            .composition
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "element": row.element,
+                    "count": row.count,
+                    "mass_fraction": row.mass_fraction,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "formula": result.formula,
+            "molar_mass": result.molar_mass,
+            "exact_mass": result.exact_mass,
+            "composition": composition,
+        });
+        let rendered = serde_json::to_string_pretty(&payload).map_err(quantity_failure)?;
+        emit(out, &rendered);
+    } else {
+        emit(out, &quantities::format_mass(&result));
+    }
+    Ok(())
+}
+
+fn cmd_oxidation(args: &QuantityArgs, out: &mut dyn Write) -> Result<(), Failure> {
+    let nodes = quantity_nodes(args)?;
+    let result = quantities::oxidation(&nodes).map_err(quantity_failure)?;
+    if args.json {
+        let atoms: Vec<serde_json::Value> = result
+            .atoms
+            .iter()
+            .map(|atom| {
+                serde_json::json!({
+                    "index": atom.index,
+                    "element": atom.element,
+                    "oxidation_state": atom.oxidation_state,
+                })
+            })
+            .collect();
+        let by_element: Vec<serde_json::Value> = result
+            .by_element
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "element": row.element,
+                    "oxidation_state": row.oxidation_state,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "formula": result.formula,
+            "atoms": atoms,
+            "by_element": by_element,
+        });
+        let rendered = serde_json::to_string_pretty(&payload).map_err(quantity_failure)?;
+        emit(out, &rendered);
+    } else {
+        emit(out, &quantities::format_oxidation(&result));
+    }
+    Ok(())
 }
 
 // -- mcp ----------------------------------------------------------------

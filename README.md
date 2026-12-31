@@ -142,6 +142,47 @@ through ureq's body limit. The on-disk resolution cache applies the same
 ceiling: an oversized entry reads as a miss and an oversized substance is not
 written.
 
+## Quantitative tools
+
+Three calculations on the semantic model (issue
+[asciichem-ruby#352](https://github.com/asciichem/asciichem-ruby/issues/352)):
+`quantities::balance`, `quantities::mass`, and `quantities::oxidation` — each
+takes the parsed document (`&[Node]`); failures are `QuantitiesError`.
+
+```rust
+let nodes = asciichem::parse_nodes("C_3H_8 + O_2 -> CO_2 + H_2O")?;
+let balanced = asciichem::quantities::balance(&nodes)?;
+let result = asciichem::quantities::mass(&nodes)?;
+let states = asciichem::quantities::oxidation(&nodes)?;
+```
+
+```sh
+asciichem balance -i "C_3H_8 + O_2 -> CO_2 + H_2O" [--json]
+asciichem mass -i "H_2O" [--json]
+asciichem oxidation -i "H_2SO_4" [--json]
+```
+
+- **balance** solves the smallest positive integer stoichiometric coefficients
+  over element and charge conservation by exact rational Gaussian elimination
+  (`i128` rationals). Redox reactions balance through charge conservation. No
+  solution, an underdetermined system, or a non-positive coefficient returns an
+  error with the reason.
+- **mass** returns the molar mass from standard atomic weights (Hill-order
+  composition rows with mass fractions) and the exact (monoisotopic) mass —
+  isotope-aware via the nuclide tables (`ATOMIC_MASSES`,
+  `MONOISOTOPIC_MASSES`, `NUCLIDE_MASSES` in `linter::periodic_table`).
+  Adducts, ions and hydrates are included; an element without data yields
+  `None` masses. Rounding: molar mass 4 decimals, exact mass and mass fractions
+  6 decimals.
+- **oxidation** assigns states from standard rules (F, alkali and
+  alkaline-earth metals, Zn/Ag/Sc/Al, H, O, halogens) and charge conservation;
+  a single unassigned element is solved exactly, several are searched over
+  bounded candidate states. A fractional state (`S_4O_6^2-`) or an ambiguous
+  assignment (`SOCl_2`) errors explicitly instead of guessing.
+
+The CLI `--json` payload keys match the Ruby reference (`mass_fraction`,
+`oxidation_state`, `by_element`, ...).
+
 ## Development
 
 ```sh

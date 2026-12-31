@@ -75,6 +75,7 @@ pub mod mechanism_graph;
 pub mod model;
 pub mod molfile;
 pub mod perception;
+pub mod quantities;
 pub mod resolver;
 pub mod rinchi;
 pub mod smiles;
