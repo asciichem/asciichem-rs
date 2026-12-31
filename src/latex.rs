@@ -65,6 +65,28 @@ impl Latex {
                     .collect::<Result<Vec<_>, crate::ParseError>>()?;
                 Ok(parts.join("\\cdot "))
             }
+            Node::Electron(electron) => {
+                let prefix = match &electron.coefficient {
+                    Some(coef) if !coef.is_empty() => coef.clone(),
+                    _ => String::new(),
+                };
+                Ok(format!("{prefix}e^{}", wrap(&electron.charge)))
+            }
+            Node::Cell(cell) => {
+                let left = cell
+                    .left
+                    .species
+                    .iter()
+                    .map(|m| self.render_node(&Node::Molecule(m.clone())))
+                    .collect::<Result<Vec<_>, crate::ParseError>>()?;
+                let right = cell
+                    .right
+                    .species
+                    .iter()
+                    .map(|m| self.render_node(&Node::Molecule(m.clone())))
+                    .collect::<Result<Vec<_>, crate::ParseError>>()?;
+                Ok(format!("{} || {}", left.join(" | "), right.join(" | ")))
+            }
             Node::Molecule(mol) => {
                 let prefix = match &mol.coefficient {
                     Some(coef) if !coef.is_empty() => coef.clone(),

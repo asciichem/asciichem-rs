@@ -648,6 +648,32 @@ fn segments_for_node(node: &Node) -> Vec<Segment> {
             }
             segments
         }
+        Node::Electron(electron) => {
+            let mut segments: Vec<Segment> = Vec::new();
+            if let Some(coef) = &electron.coefficient {
+                segments.push(seg(coef.clone(), 0.0));
+            }
+            segments.push(seg("e", 0.0));
+            segments.push(seg(electron.charge.clone(), -6.0));
+            segments
+        }
+        Node::Cell(cell) => {
+            let mut segments: Vec<Segment> = Vec::new();
+            for (index, species) in cell.left.species.iter().enumerate() {
+                if index > 0 {
+                    segments.push(seg(" | ", 0.0));
+                }
+                segments.extend(segments_for_node(&Node::Molecule(species.clone())));
+            }
+            segments.push(seg(" || ", 0.0));
+            for (index, species) in cell.right.species.iter().enumerate() {
+                if index > 0 {
+                    segments.push(seg(" | ", 0.0));
+                }
+                segments.extend(segments_for_node(&Node::Molecule(species.clone())));
+            }
+            segments
+        }
         Node::Bond(bond) => vec![seg(bond_glyph(bond.kind.as_str()), 0.0)],
         Node::Reaction(reaction) => {
             let mut segments: Vec<Segment> = Vec::new();

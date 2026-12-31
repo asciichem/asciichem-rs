@@ -282,6 +282,35 @@ round-trip through `latex::render_formula` and re-import (documented
 limits: below-only arrow conditions flatten in the LaTeX output; `\pu`
 math is not re-imported through Plurimath LaTeX).
 
+## Electrochemistry: electrons, half-reactions, and cells
+
+Grammar v0.12.0 (asciichem-grammar#20) adds the free electron, the
+half-reaction, and electrochemical cell notation:
+
+```rust
+let nodes = asciichem::parse_nodes("e^-")?;                 // Node::Electron
+let nodes = asciichem::parse_nodes("Fe^3+ + e^- -> Fe^2+")?; // half-reaction
+let nodes = asciichem::parse_nodes("Zn(s) | Zn^2+(aq) || Cu^2+(aq) | Cu(s)")?; // Node::Cell
+```
+
+- **Free electron** (`model::Electron`): `e^-` (charge `-`) or `e^+`
+  (charge `+`), optionally coefficiented (`2e^-`). The charge superscript is
+  required, so a trailing lowercase `e` (the systematic element name
+  `Uue`) cannot split into an atom plus a bare electron. Electrons carry no
+  atoms: they count in the linter's charge balance only.
+- **Half-reactions**: reaction terms accept electrons, so
+  `Fe^3+ + e^- -> Fe^2+` and `Cu^2+ + 2e^- -> Cu(s)` are ordinary
+  `Reaction`s; the charge-balance linter passes them clean.
+- **Cells** (`model::Cell` / `model::HalfCell`): two half-cells joined by
+  the salt bridge `||`, each half-cell a `|`-separated species list:
+  `Zn(s) | Zn^2+(aq) || Cu^2+(aq) | Cu(s)`. Whitespace around the separators
+  is optional and canonicalised to one space.
+- **Formats**: Text/HTML/LaTeX/MathML/SVG render both constructs; the wire
+  form gains `electron` (`charge`, optional `coefficient`) and `cell`
+  (`left`/`right` molecule arrays); CML carries top-level electrons/cells
+  through the `aci:` text channel and reaction electrons as atom-less
+  molecules titled `electron`.
+
 ## Development
 
 ```sh

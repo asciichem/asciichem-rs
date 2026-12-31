@@ -44,6 +44,18 @@ fn render_node(node: &Node) -> Result<String, crate::ParseError> {
                 .collect::<Result<Vec<_>, crate::ParseError>>()?;
             Ok(parts.join("&middot;"))
         }
+        Node::Electron(electron) => {
+            let prefix = match &electron.coefficient {
+                Some(coef) if !coef.is_empty() => escape(coef),
+                _ => String::new(),
+            };
+            Ok(format!("{prefix}e<sup>{}</sup>", escape(&electron.charge)))
+        }
+        Node::Cell(cell) => Ok(format!(
+            "{} || {}",
+            render_half_cell(&cell.left)?,
+            render_half_cell(&cell.right)?
+        )),
         Node::Molecule(mol) => {
             let prefix = match &mol.coefficient {
                 Some(coef) if !coef.is_empty() => escape(coef),
@@ -188,6 +200,15 @@ fn render_node(node: &Node) -> Result<String, crate::ParseError> {
         },
         Node::Text(content) => Ok(escape(content)),
     }
+}
+
+fn render_half_cell(half: &crate::model::HalfCell) -> Result<String, crate::ParseError> {
+    let parts = half
+        .species
+        .iter()
+        .map(|m| render_node(&Node::Molecule(m.clone())))
+        .collect::<Result<Vec<_>, crate::ParseError>>()?;
+    Ok(parts.join(" | "))
 }
 
 fn render_terms(nodes: &[Node]) -> Result<String, crate::ParseError> {

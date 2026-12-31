@@ -94,6 +94,7 @@ fn count_side(side: &[Node]) -> Option<BTreeMap<String, i64>> {
         // cannot produce the shapes the reference would reject).
         let coefficient = match term {
             Node::Molecule(molecule) => molecule.stoichiometric_coefficient() as i64,
+            Node::Electron(electron) => electron.stoichiometric_coefficient() as i64,
             _ => 1,
         };
         let enumerated = enumerate(term, coefficient)?;
@@ -112,6 +113,7 @@ fn enumerate(node: &Node, multiplier: i64) -> Option<BTreeMap<String, i64>> {
             Some(BTreeMap::from([(atom.element.clone(), sub * multiplier)]))
         }
         Node::Molecule(molecule) => enumerate_many(&molecule.nodes, multiplier),
+        Node::Electron(_) => Some(BTreeMap::new()),
         Node::Group(group) => {
             let mult = leading_count(group.multiplicity.as_deref(), "1");
             enumerate_many(&group.nodes, multiplier.checked_mul(mult)?)
@@ -171,6 +173,7 @@ fn total_charge(side: &[Node]) -> Option<i64> {
     for term in side {
         let coefficient = match term {
             Node::Molecule(molecule) => molecule.stoichiometric_coefficient() as i64,
+            Node::Electron(electron) => electron.stoichiometric_coefficient() as i64,
             _ => 1,
         };
         let charge = enumerate_charge(term)?.checked_mul(coefficient)?;
@@ -188,6 +191,7 @@ fn enumerate_charge(node: &Node) -> Option<i64> {
             Some(sum_nodes_charge(&group.nodes)?.checked_mul(mult)?)
         }
         Node::Molecule(molecule) => sum_nodes_charge(&molecule.nodes),
+        Node::Electron(electron) => Some(electron.charge_value()),
         _ => Some(0),
     }
 }

@@ -116,11 +116,25 @@ pub enum ZMatrixTag {
     ZMatrix,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ElectronTag {
+    #[serde(rename = "electron")]
+    Electron,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CellTag {
+    #[serde(rename = "cell")]
+    Cell,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WireNode {
     Formula(Formula),
     Adduct(Adduct),
+    Electron(Electron),
+    Cell(Cell),
     Molecule(Molecule),
     Group(Group),
     Atom(Atom),
@@ -144,6 +158,8 @@ impl WireNode {
         match self {
             WireNode::Formula(_) => "formula",
             WireNode::Adduct(_) => "adduct",
+            WireNode::Electron(_) => "electron",
+            WireNode::Cell(_) => "cell",
             WireNode::Molecule(_) => "molecule",
             WireNode::Group(_) => "group",
             WireNode::Atom(_) => "atom",
@@ -182,6 +198,23 @@ pub struct Adduct {
 pub enum AdductTag {
     #[serde(rename = "adduct")]
     Adduct,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Electron {
+    #[serde(rename = "type")]
+    pub tag: ElectronTag,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coefficient: Option<String>,
+    pub charge: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Cell {
+    #[serde(rename = "type")]
+    pub tag: CellTag,
+    pub left: Vec<Molecule>,
+    pub right: Vec<Molecule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,8 +311,8 @@ pub struct Name {
 pub struct Reaction {
     #[serde(rename = "type")]
     pub tag: ReactionTag,
-    pub reactants: Vec<Molecule>,
-    pub products: Vec<Molecule>,
+    pub reactants: Vec<WireNode>,
+    pub products: Vec<WireNode>,
     pub arrow: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conditions: Option<Conditions>,
@@ -487,6 +520,16 @@ fn node_to_wire(node: &Node) -> Result<WireNode> {
                 .map(|component| node_to_wire(&Node::Molecule(component.clone())))
                 .collect::<Result<Vec<_>>>()?,
         }),
+        Node::Electron(electron) => WireNode::Electron(Electron {
+            tag: ElectronTag::Electron,
+            coefficient: electron.coefficient.clone(),
+            charge: electron.charge.clone(),
+        }),
+        Node::Cell(cell) => WireNode::Cell(Cell {
+            tag: CellTag::Cell,
+            left: cell.left.species.iter().map(molecule_to_wire).collect(),
+            right: cell.right.species.iter().map(molecule_to_wire).collect(),
+        }),
         Node::Molecule(mol) => WireNode::Molecule(molecule_to_wire(mol)),
         Node::Group(group) => WireNode::Group(Group {
             tag: GroupTag::Group,
@@ -665,13 +708,10 @@ fn molecule_to_wire(mol: &model::Molecule) -> Molecule {
 }
 
 fn reaction_to_wire(reaction: &model::Reaction) -> Reaction {
-    fn side_terms(nodes: &[Node]) -> Vec<Molecule> {
+    fn side_terms(nodes: &[Node]) -> Vec<WireNode> {
         nodes
             .iter()
-            .map(|node| match node {
-                Node::Molecule(mol) => molecule_to_wire(mol),
-                other => panic!("reaction term is not a molecule: {other:?}"),
-            })
+            .map(|node| node_to_wire(node).expect("reaction terms are wire-expressible"))
             .collect()
     }
     Reaction {
@@ -773,6 +813,26 @@ pub fn node_from_wire(wire: &WireNode) -> Result<Node> {
                     Err(error) => Err(error),
                 })
                 .collect::<Result<Vec<_>>>()?,
+        }),
+        WireNode::Electron(electron) => Node::Electron(model::Electron {
+            coefficient: electron.coefficient.clone(),
+            charge: electron.charge.clone(),
+        }),
+        WireNode::Cell(cell) => Node::Cell(model::Cell {
+            left: model::HalfCell {
+                species: cell
+                    .left
+                    .iter()
+                    .map(molecule_from_wire)
+                    .collect::<Result<Vec<_>>>()?,
+            },
+            right: model::HalfCell {
+                species: cell
+                    .right
+                    .iter()
+                    .map(molecule_from_wire)
+                    .collect::<Result<Vec<_>>>()?,
+            },
         }),
         WireNode::Molecule(mol) => Node::Molecule(molecule_from_wire(mol)?),
         WireNode::Group(group) => Node::Group(model::Group {
@@ -966,12 +1026,12 @@ fn reaction_from_wire(reaction: &Reaction) -> Result<model::Reaction> {
         reactants: reaction
             .reactants
             .iter()
-            .map(|mol| Ok(Node::Molecule(molecule_from_wire(mol)?)))
+            .map(node_from_wire)
             .collect::<Result<Vec<_>>>()?,
         products: reaction
             .products
             .iter()
-            .map(|mol| Ok(Node::Molecule(molecule_from_wire(mol)?)))
+            .map(node_from_wire)
             .collect::<Result<Vec<_>>>()?,
         arrow: reaction.arrow.clone(),
         conditions: reaction.conditions.as_ref().map(|conds| model::Conditions {

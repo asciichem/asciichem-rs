@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use parsanol::portable::transform::Value;
 
 use crate::model::{
-    Adduct, Atom, Bond, Calculation, CalculationProperty, Conditions, Crystal,
-    ElectronConfiguration, Flow, Group, Identifier, Mechanism, MechanismStep, Molecule, Name, Node,
-    Reaction, ReactionCascade, Spectrum, SpectrumPeak, ZMatrix, ZRow,
+    Adduct, Atom, Bond, Calculation, CalculationProperty, Cell, Conditions, Crystal, Electron,
+    ElectronConfiguration, Flow, Group, HalfCell, Identifier, Mechanism, MechanismStep, Molecule,
+    Name, Node, Reaction, ReactionCascade, Spectrum, SpectrumPeak, ZMatrix, ZRow,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +165,12 @@ pub fn build_node(value: &Value) -> Result<Node> {
             Value::Hash(adduct_hash) => build_adduct(adduct_hash),
             other => Err(BuildError::Malformed(format!("adduct {other:?}"))),
         };
+    }
+    if let Some(electron) = hash.get("electron") {
+        return build_electron(electron);
+    }
+    if let Some(cell) = hash.get("cell") {
+        return build_cell(cell);
     }
     if hash.contains_key("units") && hash.contains_key("components") {
         return build_adduct(hash);
@@ -376,6 +382,58 @@ fn build_adduct(hash: &HashMap<String, Value>) -> Result<Node> {
         }
     }
     Ok(Node::Adduct(Adduct { components }))
+}
+
+/// The free electron (grammar v0.12.0): `e^-` / `e^+`, optionally
+/// coefficiented (`2e^-`).
+fn build_electron(value: &Value) -> Result<Node> {
+    let hash = expect_hash(value)?;
+    let coefficient = match hash.get("coefficient") {
+        Some(Value::Hash(coef)) => str_of(coef.get("value")),
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let charge = str_of(hash.get("charge")).unwrap_or_else(|| "-".to_string());
+    Ok(Node::Electron(Electron {
+        coefficient,
+        charge,
+    }))
+}
+
+fn build_half_cell(value: &Value) -> Result<HalfCell> {
+    let wrapper = expect_hash(value)?;
+    let hash = match wrapper.get("half_cell") {
+        Some(Value::Hash(inner)) => inner,
+        _ => wrapper,
+    };
+    let lead = hash
+        .get("molecule")
+        .ok_or_else(|| BuildError::Malformed("half cell without a lead molecule".into()))?;
+    let mut species = vec![build_molecule_from_hash(expect_hash(lead)?)?];
+    if let Some(Value::Array(items)) = hash.get("rest") {
+        for item in items {
+            let entry = expect_hash(item)?;
+            let molecule = entry
+                .get("molecule")
+                .ok_or_else(|| BuildError::Malformed("half cell species without a molecule".into()))?;
+            species.push(build_molecule_from_hash(expect_hash(molecule)?)?);
+        }
+    }
+    Ok(HalfCell { species })
+}
+
+fn build_cell(value: &Value) -> Result<Node> {
+    let hash = expect_hash(value)?;
+    let left = hash
+        .get("left")
+        .ok_or_else(|| BuildError::Malformed("cell without a left half-cell".into()))?;
+    let right = hash
+        .get("right")
+        .ok_or_else(|| BuildError::Malformed("cell without a right half-cell".into()))?;
+    Ok(Node::Cell(Cell {
+        left: build_half_cell(left)?,
+        right: build_half_cell(right)?,
+    }))
 }
 
 fn build_molecule_from_hash(hash: &HashMap<String, Value>) -> Result<Molecule> {
