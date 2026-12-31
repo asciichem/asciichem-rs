@@ -51,6 +51,9 @@ pub struct Atom {
     /// invented.
     pub hydrogens: Option<u32>,
     pub chirality: Option<String>,
+    /// The `@t("...")` atom title annotation (kept as authored: the
+    /// crystal atom-site label where an exchange format carries one).
+    pub atom_title: Option<String>,
     /// Authored 2D/3D coordinates (molfile atom block). Model-only
     /// render data — the canonical wire form carries none; structure
     /// writers use them when present and lay out otherwise.
@@ -666,6 +669,9 @@ fn atom_text(atom: &Atom) -> String {
     }
     if let Some(ch) = &atom.chirality {
         parts.push(format!("@{ch}"));
+    }
+    if let Some(title) = &atom.atom_title {
+        parts.push(format!("@t(\"{title}\")"));
     }
     if let (Some(x), Some(y), Some(z)) = (atom.x_fract, atom.y_fract, atom.z_fract) {
         parts.push(format!(

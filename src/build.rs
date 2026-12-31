@@ -33,16 +33,10 @@ impl std::fmt::Display for BuildError {
 type Result<T> = std::result::Result<T, BuildError>;
 
 /// Atom annotation captures with no model home yet (cartesian
-/// coordinates, parity, spin, titles). The fractional triple is NOT
-/// here: `@f(x,y,z)` maps into the atom (the crystal node's data).
-const UNSUPPORTED_ATOM_KEYS: [&str; 6] = [
-    "x2",
-    "y2",
-    "z2",
-    "atom_parity",
-    "spin_multiplicity",
-    "atom_title",
-];
+/// coordinates, parity, spin). The fractional triple is NOT here:
+/// `@f(x,y,z)` maps into the atom (the crystal node's data), and the
+/// `@t("...")` title maps into `atom_title`.
+const UNSUPPORTED_ATOM_KEYS: [&str; 5] = ["x2", "y2", "z2", "atom_parity", "spin_multiplicity"];
 
 const BOND_KEYS: [(&str, &str); 10] = [
     ("direction_up", "single"),
@@ -242,6 +236,7 @@ fn build_atom(value: &Value) -> Result<Node> {
         aromatic: None,
         hydrogens: None,
         chirality: str_of(hash.get("chirality")),
+        atom_title: str_of(hash.get("atom_title")),
         x2: None,
         y2: None,
         z2: None,
