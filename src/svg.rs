@@ -30,6 +30,11 @@ pub fn render_linear(input: &str) -> Result<String, crate::ParseError> {
 /// The linear (typographic) SVG for already-built nodes — the
 /// grammar-independent seam (see [`render_formula`]).
 pub fn render_linear_formula(nodes: &[Node]) -> String {
+    if nodes.len() == 1 {
+        if let Node::Spectrum(spectrum) = &nodes[0] {
+            return crate::spectrum_plot::render_spectrum_plot(spectrum);
+        }
+    }
     let lines: Vec<Vec<Segment>> = nodes.iter().map(segments_for_node).collect();
     linear_document(&lines)
 }

@@ -215,6 +215,37 @@ asciichem convert -i "crystal[NaCl](a=5.64,sg=Fm-3m){Na@f(0,0,0)}" -t cif
   atom-site loop with fractional coordinates; `crystal → CIF → parse_cif`
   reproduces the same model.
 
+## JCAMP-DX and spectrum plots
+
+JCAMP-DX import and the spectrum stick-plot SVG formatter (issue
+[asciichem-ruby#347](https://github.com/asciichem/asciichem-ruby/issues/347)):
+
+```rust
+let nodes = asciichem::jcamp::parse_jcamp(source)?; // one Node::Spectrum
+let svg = asciichem::svg::render_linear_formula(&nodes); // stick plot
+```
+
+```sh
+asciichem convert -f ethanol.jdx --from jcamp -t text
+asciichem convert -f ethanol.jdx --from jcamp -t svg
+```
+
+- **Import** (`--from jcamp`, alias `--from jdx`): LDRs up to `##END=`
+  (`TITLE`, `JCAMP-DX`, `DATA TYPE` mapped to `ir`/`nmr`/`ms`/`raman`/
+  `uv-vis`/`fluorescence`, `XUNITS`/`YUNITS` as `xunits`/`yunits` params,
+  `FIRSTX`/`LASTX`/`NPOINTS`/`XFACTOR`/`YFACTOR`/`FIRSTY`), known metadata
+  records and `##$…` comments skipped, `$$` comments stripped. Data forms:
+  `PEAK TABLE=(XY..XY)`, `XYPOINTS=(XY..XY)`, `XYDATA=(XY..XY)` and AFFN
+  `XYDATA=(X++(Y..Y))` (FIRSTX/LASTX step, NPOINTS validated). Packed
+  encodings reject as unsupported; malformed/truncated input returns a
+  positioned `ParseError`.
+- **Stick-plot SVG**: the linear SVG renderer (`-t svg`) dispatches on node
+  type — a Spectrum renders as a 480×320 plot with axes, ticks and unit
+  labels, one stick per peak proportional to intensity, a type/title label,
+  and accessible `<title>`/`<desc>`/`aria-label`. Missing or non-numeric
+  intensity draws at the default intensity 1 (full height when no numeric
+  intensities exist). Deterministic numeric formatting.
+
 ## Development
 
 ```sh
