@@ -74,6 +74,7 @@ pub mod math_plurimath;
 pub mod mathml;
 pub mod mcp;
 pub mod mechanism_graph;
+pub mod mhchem;
 pub mod model;
 pub mod molfile;
 pub mod omml;

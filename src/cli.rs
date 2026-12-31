@@ -381,6 +381,7 @@ fn ingest(source: &str, from: &str) -> Result<Vec<Node>, ParseError> {
         }
         "cif" => crate::cif::parse_cif(source),
         "jcamp" | "jdx" => crate::jcamp::parse_jcamp(source),
+        "mhchem" => crate::mhchem::parse_mhchem(source),
         other => Err(ParseError {
             message: format!("unknown --from grammar: {other}"),
         }),

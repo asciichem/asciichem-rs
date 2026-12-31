@@ -2198,3 +2198,106 @@ fn spectrum_svg_contract() {
         failures.join("\n")
     );
 }
+#[test]
+fn mhchem_import_contract() {
+    let Some(dir) = corpus_dir() else {
+        eprintln!("corpus not cloned as a sibling (or set ASCIICHEM_CORPUS); skipping");
+        return;
+    };
+    let path = dir.join("mhchem-import.json");
+    if !path.is_file() {
+        eprintln!("mhchem-import.json not in the corpus at this pin; skipping");
+        return;
+    }
+    let text = fs::read_to_string(&path).expect("read mhchem-import.json");
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&text).expect("valid mhchem-import JSON");
+    assert!(
+        cases.len() >= 20,
+        "expected the mhchem family, got {} cases",
+        cases.len()
+    );
+    let render = |nodes: &[asciichem::model::Node]| -> String {
+        nodes
+            .iter()
+            .map(|node| node.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut failures = Vec::new();
+    for case in &cases {
+        let id = case
+            .get("id")
+            .and_then(|value| value.as_str())
+            .unwrap_or("<unnamed>");
+        let source = case
+            .get("mhchem")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        let parses = case
+            .get("parses")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if parses {
+            match asciichem::mhchem::parse_mhchem(source) {
+                Ok(nodes) => {
+                    let rendered = render(&nodes);
+                    if let Some(expected) = case.get("text").and_then(|value| value.as_str()) {
+                        if rendered != expected {
+                            failures.push(format!("{id}: text {rendered:?} != {expected:?}"));
+                        }
+                    }
+                    if case
+                        .get("roundTrip")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        match asciichem::latex::render_formula(&nodes) {
+                            Ok(latex) => match asciichem::mhchem::parse_mhchem(&latex) {
+                                Ok(reimported) => {
+                                    let again = render(&reimported);
+                                    if again != rendered {
+                                        failures.push(format!(
+                                            "{id}: round-trip {again:?} != {rendered:?} (latex {latex:?})"
+                                        ));
+                                    }
+                                }
+                                Err(error) => {
+                                    failures.push(format!("{id}: reimport error: {error}"))
+                                }
+                            },
+                            Err(error) => failures.push(format!("{id}: latex error: {error}")),
+                        }
+                    }
+                }
+                Err(error) => failures.push(format!("{id}: unexpected parse error: {error}")),
+            }
+        } else {
+            match asciichem::mhchem::parse_mhchem(source) {
+                Ok(_) => failures.push(format!("{id}: parsed but should reject")),
+                Err(error) => {
+                    if let Some(fragments) =
+                        case.get("errorIncludes").and_then(|value| value.as_array())
+                    {
+                        for fragment in fragments {
+                            if let Some(fragment) = fragment.as_str() {
+                                if !error.message.contains(fragment) {
+                                    failures.push(format!(
+                                        "{id}: error {:?} missing {fragment:?}",
+                                        error.message
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} mhchem mismatch(es):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

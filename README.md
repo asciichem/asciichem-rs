@@ -253,6 +253,35 @@ asciichem convert -f ethanol.jdx --from jcamp -t svg
   intensity draws at the default intensity 1 (full height when no numeric
   intensities exist). Deterministic numeric formatting.
 
+## mhchem import
+
+Import of LaTeX `mhchem` notation (`\ce{...}` / `\pu{...}`) into the
+semantic model (issue
+[asciichem-ruby#345](https://github.com/asciichem/asciichem-ruby/issues/345)):
+
+```rust
+let nodes = asciichem::mhchem::parse_mhchem("\\ce{2H2 + O2 -> 2H2O}")?;
+asciichem::mhchem::translate_mhchem("\\ce{H2O}")?; // "H_2O"
+```
+
+```sh
+asciichem convert -i '\ce{2H2 + O2 -> 2H2O}' --from mhchem -t text
+```
+
+The importer translates the supported subset into canonical AsciiChem text
+and parses that with the one parser. Supported: digit subscripts, `_`/`^`
+groups (`Ca^{2+}`, `SO4^{2-}`), isotope prefixes (`^{14}C`, `^14C`;
+left subscripts `^{14}_{6}C` → `^14_6C`), charges (`Na+`, `Fe3+`),
+coefficients, groups (`Ca(OH)2` → `Ca(OH)_2`), states `(s)/(l)/(g)/(aq)`
+and `\text{(l)}`, arrows `->`, `<-`, `<=>`, `<->` (shifted `<=>>`/`<<=>` →
+`<=>`), conditions, cascades, bonds `-`, `=`, `#`, `\bond{...}` and
+`\equiv{}`, adducts `.`/`\cdot`, and `\pu{...}`/`$...$` math (embedded-math
+node, content verbatim). Unsupported constructs return a positioned
+`ParseError` (`mhchem: <reason> at character N`). `\ce{...}` imports
+round-trip through `latex::render_formula` and re-import (documented
+limits: below-only arrow conditions flatten in the LaTeX output; `\pu`
+math is not re-imported through Plurimath LaTeX).
+
 ## Development
 
 ```sh
