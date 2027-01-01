@@ -125,6 +125,9 @@ fn tools_list_exposes_the_full_tool_table() {
         "identity",
         "validate",
         "roundtrip",
+        "balance",
+        "mass",
+        "oxidation",
         "version",
     ] {
         assert!(names.contains(&expected), "missing tool {expected}");
@@ -195,6 +198,90 @@ fn render_accepts_the_from_grammars() {
     ]);
     assert_eq!(tool_text(&responses[0]), "C-C-O");
     assert_eq!(tool_text(&responses[1]), "CH_3-CH_2-OH");
+}
+
+#[test]
+fn render_and_parse_accept_the_extended_grammars() {
+    let responses = mcp(&[
+        tool_call("parse", json!({ "input": "\\ce{H2O}", "from": "mhchem" })),
+        tool_call(
+            "render",
+            json!({ "input": "PEPTIDE1{A}$$$$V2.0", "from": "helm", "format": "text" }),
+        ),
+        tool_call(
+            "parse",
+            json!({ "input": "InChI=1S/H2O/h1H2", "from": "inchi" }),
+        ),
+    ]);
+    let mhchem: Value = serde_json::from_str(tool_text(&responses[0])).expect("parse payload");
+    assert_eq!(mhchem["text"], "H_2O");
+    assert_eq!(tool_text(&responses[1]), "peptide(direction=N->C){Ala}");
+    let inchi: Value = serde_json::from_str(tool_text(&responses[2])).expect("parse payload");
+    assert!(
+        inchi["model"].to_string().contains("\"element\":\"O\""),
+        "inchi model: {}",
+        inchi["model"]
+    );
+}
+
+#[test]
+fn render_covers_the_extended_format_table() {
+    let cases = [
+        ("H-O-H", "sdf", "V2000"),
+        ("H-O-H", "xyz", "H"),
+        (
+            "peptide(direction=N->C){Ala-Gly}",
+            "helm",
+            "PEPTIDE1{A.G}$$$$V2.0",
+        ),
+        ("H_2O", "jats", "alternatives"),
+        ("`K_c = 1`", "omml", "<m:oMath"),
+    ];
+    let mut requests = Vec::new();
+    for (input, format, _) in cases {
+        requests.push(tool_call(
+            "render",
+            json!({ "input": input, "format": format }),
+        ));
+    }
+    let responses = mcp(&requests);
+    for ((input, format, needle), response) in cases.into_iter().zip(&responses) {
+        let text = tool_text(response);
+        assert!(
+            text.contains(needle),
+            "render {input:?} -> {format}: expected {needle:?} in {text:?}"
+        );
+    }
+}
+
+#[test]
+fn quantity_tools_return_the_cli_json_payloads() {
+    let responses = mcp(&[
+        tool_call("balance", json!({ "input": "H_2 + O_2 -> H_2O" })),
+        tool_call("mass", json!({ "input": "H_2O" })),
+        tool_call("oxidation", json!({ "input": "H_2SO_4" })),
+        tool_call("balance", json!({ "input": "H_2O" })),
+    ]);
+    let balance: Value = serde_json::from_str(tool_text(&responses[0])).expect("balance payload");
+    assert_eq!(balance["balanced"], "2H_2 + O_2 -> 2H_2O");
+    assert_eq!(
+        balance["reactants"],
+        json!([
+            { "formula": "H_2", "coefficient": 2 },
+            { "formula": "O_2", "coefficient": 1 }
+        ])
+    );
+    let mass: Value = serde_json::from_str(tool_text(&responses[1])).expect("mass payload");
+    assert_eq!(mass["formula"], "H_2O");
+    assert_eq!(mass["molar_mass"], 18.015);
+    let oxidation: Value =
+        serde_json::from_str(tool_text(&responses[2])).expect("oxidation payload");
+    assert_eq!(oxidation["formula"], "H_2SO_4");
+    let by_element = oxidation["by_element"].as_array().unwrap();
+    assert!(by_element
+        .iter()
+        .any(|row| row["element"] == "S" && row["oxidation_state"] == 6));
+    assert_eq!(responses[3]["result"]["isError"], true);
 }
 
 #[test]

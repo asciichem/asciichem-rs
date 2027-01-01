@@ -2,11 +2,11 @@
 //! server over newline-delimited JSON-RPC 2.0 (MCP stdio transport).
 //!
 //! It exposes the offline CLI surface — parse, render/convert, lint,
-//! identity, validate, roundtrip, version — as MCP tools, plus the
-//! syntax cheat sheet and the wire reference as resources. No network,
-//! no new dependencies, and the render dispatch is the CLI's own
-//! [`crate::cli::render`] so the tool outputs stay byte-identical with
-//! `asciichem convert`.
+//! identity, validate, roundtrip, balance, mass, oxidation, version —
+//! as MCP tools, plus the syntax cheat sheet and the wire reference as
+//! resources. No network, no new dependencies, and the render dispatch
+//! is the CLI's own [`crate::cli::render`] so the tool outputs stay
+//! byte-identical with `asciichem convert`.
 //!
 //! Protocol: one JSON object per line on stdin; each request gets one
 //! response line on stdout. Notifications (no `id`) are accepted
@@ -33,8 +33,20 @@ const WIRE_URI: &str = "asciichem://model/wire";
 const CHEATSHEET: &str = include_str!("../docs/mcp-cheatsheet.md");
 const WIRE_REFERENCE: &str = include_str!("../docs/mcp-model-wire.md");
 
-const FROM_GRAMMARS: [&str; 3] = ["asciichem", "smiles", "molfile"];
-const FORMATS: [&str; 10] = [
+const FROM_GRAMMARS: [&str; 11] = [
+    "asciichem",
+    "smiles",
+    "reaction-smiles",
+    "smarts",
+    "molfile",
+    "cif",
+    "jcamp",
+    "jdx",
+    "mhchem",
+    "helm",
+    "inchi",
+];
+const FORMATS: [&str; 17] = [
     "mathml",
     "text",
     "html",
@@ -44,7 +56,14 @@ const FORMATS: [&str; 10] = [
     "model-json",
     "cml",
     "smiles",
+    "reaction-smiles",
+    "cif",
+    "sdf",
+    "xyz",
     "molfile",
+    "omml",
+    "jats",
+    "helm",
 ];
 const KNOWN_CONVENTIONS: [&str; 4] = ["cas", "inchi", "inchikey", "smiles"];
 
@@ -164,7 +183,7 @@ fn from_schema() -> Value {
         "type": "string",
         "enum": FROM_GRAMMARS,
         "default": "asciichem",
-        "description": "Input grammar of 'input' (default asciichem)."
+        "description": "Input grammar of 'input' (default asciichem); multi-record SDF/XYZ remain CLI-only."
     })
 }
 
@@ -172,7 +191,7 @@ fn tools_list() -> Value {
     json!([
         {
             "name": "parse",
-            "description": "Parse an AsciiChem, SMILES or molfile source into the semantic model; returns the canonical AsciiChem text and the asciichem-model v1 wire JSON.",
+            "description": "Parse any supported input grammar (AsciiChem, SMILES, reaction SMILES, SMARTS, molfile, CIF, JCAMP-DX, mhchem, HELM, or InChI) into the semantic model; returns the canonical AsciiChem text and the asciichem-model v1 wire JSON.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -185,7 +204,7 @@ fn tools_list() -> Value {
         },
         {
             "name": "render",
-            "description": "Render an AsciiChem, SMILES or molfile source into an output format: mathml, text, html, latex, svg, structural-svg, model-json, cml, smiles, molfile.",
+            "description": "Render any supported input grammar into an output format: mathml, text, html, latex, svg, structural-svg, model-json, cml, smiles, reaction-smiles, cif, sdf, xyz, molfile, omml, jats, helm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -263,6 +282,45 @@ fn tools_list() -> Value {
             }
         },
         {
+            "name": "balance",
+            "description": "Balance a reaction (smallest positive integer coefficients). Returns JSON {balanced, reactants, products} matching the CLI's balance --json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string", "description": "Reaction source text." },
+                    "from": from_schema()
+                },
+                "required": ["input"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "mass",
+            "description": "Return molar mass, exact monoisotopic mass, and an element composition table. Returns JSON {formula, molar_mass, exact_mass, composition} matching the CLI's mass --json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string", "description": "Formula source text." },
+                    "from": from_schema()
+                },
+                "required": ["input"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "oxidation",
+            "description": "Assign oxidation states from standard rules and charge conservation. Returns JSON {formula, atoms, by_element} matching the CLI's oxidation --json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string", "description": "Formula source text." },
+                    "from": from_schema()
+                },
+                "required": ["input"],
+                "additionalProperties": false
+            }
+        },
+        {
             "name": "version",
             "description": "The asciichem CLI version string.",
             "inputSchema": {
@@ -324,6 +382,9 @@ fn call_tool(params: &Value) -> Result<Value, (i64, String)> {
         "identity" => tool_identity(&arguments),
         "validate" => tool_validate(&arguments),
         "roundtrip" => tool_roundtrip(&arguments),
+        "balance" => tool_balance(&arguments),
+        "mass" => tool_mass(&arguments),
+        "oxidation" => tool_oxidation(&arguments),
         "version" => Ok(format!("asciichem {}", env!("CARGO_PKG_VERSION"))),
         other => return Err((-32602, format!("Unknown tool: {other}"))),
     };
@@ -366,14 +427,11 @@ fn from_argument(arguments: &Value) -> Result<String, ToolError> {
 /// The MCP input is always source text — unlike the CLI's molfile
 /// input, a path-looking string is never read from disk.
 fn ingest(source: &str, from: &str) -> Result<Vec<Node>, String> {
-    match from {
-        "asciichem" => crate::parse_nodes(source).map_err(|error| error.to_string()),
-        "smiles" => crate::smiles::parse_smiles(source).map_err(|error| error.to_string()),
-        "molfile" => crate::molfile::parse_molfile(source)
-            .map(|molecule| vec![Node::Molecule(molecule)])
-            .map_err(|error| error.to_string()),
-        other => Err(format!("unknown --from grammar: {other}")),
+    let mut documents = crate::cli::ingest_text(source, from).map_err(|error| error.to_string())?;
+    if documents.len() > 1 {
+        return Err("multi-record inputs (SDF, XYZ) are only supported by the CLI".to_string());
     }
+    Ok(documents.pop().unwrap_or_default())
 }
 
 fn render(nodes: &[Node], format: &str) -> Result<String, ToolError> {
@@ -467,6 +525,33 @@ fn tool_roundtrip(arguments: &Value) -> Result<String, ToolError> {
     let input = required_str(arguments, "input")?;
     let text = crate::parse_to_text(&input).map_err(|error| ToolError::Tool(error.to_string()))?;
     Ok(json!({ "ok": text == input, "text": text }).to_string())
+}
+
+fn quantity_nodes(arguments: &Value) -> Result<Vec<Node>, ToolError> {
+    let input = required_str(arguments, "input")?;
+    let from = from_argument(arguments)?;
+    ingest(&input, &from).map_err(ToolError::Tool)
+}
+
+fn tool_balance(arguments: &Value) -> Result<String, ToolError> {
+    let nodes = quantity_nodes(arguments)?;
+    crate::cli::balance_payload(&nodes)
+        .map(|payload| payload.to_string())
+        .map_err(|failure| ToolError::Tool(failure.line))
+}
+
+fn tool_mass(arguments: &Value) -> Result<String, ToolError> {
+    let nodes = quantity_nodes(arguments)?;
+    crate::cli::mass_payload(&nodes)
+        .map(|payload| payload.to_string())
+        .map_err(|failure| ToolError::Tool(failure.line))
+}
+
+fn tool_oxidation(arguments: &Value) -> Result<String, ToolError> {
+    let nodes = quantity_nodes(arguments)?;
+    crate::cli::oxidation_payload(&nodes)
+        .map(|payload| payload.to_string())
+        .map_err(|failure| ToolError::Tool(failure.line))
 }
 
 /// Molecules anywhere at the top level: direct formula nodes plus

@@ -141,9 +141,16 @@ lint, identify, validate and round-trip chemistry directly:
 ```
 
 Tools: `parse`, `render`, `convert` (alias), `lint`, `identity`, `validate`,
-`roundtrip`, `version`. Resources: `asciichem://syntax/cheatsheet` and
-`asciichem://model/wire`. Everything is offline (no network); a bad source is
-returned as a tool error (`isError: true`) and the server keeps serving.
+`roundtrip`, `balance`, `mass`, `oxidation`, `version`. Input grammars cover
+the single-document CLI set (`asciichem`, `smiles`, `reaction-smiles`,
+`smarts`, `molfile`, `cif`, `jcamp`/`jdx`, `mhchem`, `helm`, `inchi`); output
+formats cover the full CLI render table (`mathml`, `text`, `html`, `latex`,
+`svg`, `structural-svg`, `model-json`, `cml`, `smiles`, `reaction-smiles`,
+`cif`, `sdf`, `xyz`, `molfile`, `omml`, `jats`, `helm`). Multi-record
+`SDF`/`XYZ` input remains CLI-only. Resources:
+`asciichem://syntax/cheatsheet` and `asciichem://model/wire`. Everything is
+offline (no network); a bad source is returned as a tool error
+(`isError: true`) and the server keeps serving.
 
 ## Resource limits
 
@@ -548,6 +555,21 @@ asciichem convert -i "peptide(direction=N->C){His-Ser}" -t helm
   Reversed directions are emitted in chemical order (N→C / 5'→3');
   other chemistries and malformed HELM raise positioned errors
   (`ParseError` on ingest, `FormatError` on egress).
+
+## InChI input
+
+Standard InChI strings are an input grammar (`--from inchi`) through
+chemomer's reverse decode (`chemomer::structure_from_inchi` →
+`chemomer::write_smiles` → the existing SMILES → model path):
+
+```sh
+asciichem convert -i "InChI=1S/H2O/h1H2" --from inchi -t text
+asciichem convert -i "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3" --from inchi -t smiles
+```
+
+Every output format works from the decoded model; malformed InChI
+strings return a clean `Parse error: invalid InChI: ...` (exit 1). The
+MCP server exposes `inchi` in the `from` enum.
 
 ## Development
 
