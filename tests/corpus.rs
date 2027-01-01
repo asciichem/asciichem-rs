@@ -296,9 +296,9 @@ fn smiles_ingestion_contract() {
                 // no column and skip).
                 if let Some(expected) = case.get("inchi").and_then(|v| v.as_str()) {
                     match asciichem::identity::derive_from_smiles(smiles) {
-                        Ok(identity) if identity.inchi == expected => {}
+                        Ok(identity) if identity.inchi.as_deref() == Some(expected) => {}
                         Ok(identity) => failures.push(format!(
-                            "{id}: identity mismatch\n  expected: {expected}\n  actual:   {}",
+                            "{id}: identity mismatch\n  expected: {expected}\n  actual:   {:?}",
                             identity.inchi
                         )),
                         Err(error) => failures.push(format!("{id}: derive failed: {error}")),
@@ -1980,9 +1980,9 @@ fn molfile_write_contract() {
                     ));
                 }
                 match asciichem::identity::derive_from_molfile(&written) {
-                    Ok(identity) if identity.inchi == truth => {}
+                    Ok(identity) if identity.inchi.as_deref() == Some(truth) => {}
                     Ok(identity) => failures.push(format!(
-                        "{id}: the written molfile describes another molecule\n  truth:   {truth}\n  derived: {}",
+                        "{id}: the written molfile describes another molecule\n  truth:   {truth}\n  derived: {:?}",
                         identity.inchi
                     )),
                     Err(error) => {

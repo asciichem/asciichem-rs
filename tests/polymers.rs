@@ -638,27 +638,43 @@ fn polymer_rejects_inchi_derivation_by_name() {
 }
 
 #[test]
-fn polymer_identity_cli_rejects_by_name() {
-    let cli = run_cli(&["identity", "-i", "polymer[PE](n=unknown){CH_2-CH_2}"]);
-    assert_eq!(cli.code, 5, "{}", cli.stderr);
-    assert_eq!(cli.stderr.trim(), "Identity error: not InChI-able: polymer");
+fn polymer_identity_cli_prints_the_sequence_identity() {
+    let cli = run_cli(&["identity", "-i", "polymer[PE](n=10){CH_2-CH_2}"]);
+    assert_eq!(cli.code, 0, "{}", cli.stderr);
+    assert_eq!(
+        cli.stdout,
+        "sequence-sha256: 61d136f2323796a6ce9e88803f48b2a42ad792f8e429feac91a7027300f885c6\n"
+    );
+    assert_eq!(cli.stderr, "");
 }
 
 #[test]
-fn identity_cli_exits_5_with_not_inchi_able_for_all_three_kinds() {
-    for (source, kind) in [
-        ("polymer[PE](n=10){CH_2-CH_2}", "polymer"),
-        ("peptide(direction=N->C){Ala-Gly}", "peptide"),
-        ("nucleic[DNA](direction=5->3){A-G-C-T}", "nucleic-acid"),
+fn identity_cli_prints_sequence_identity_for_all_three_kinds() {
+    for (source, digest, helm) in [
+        (
+            "polymer[PE](n=10){CH_2-CH_2}",
+            "61d136f2323796a6ce9e88803f48b2a42ad792f8e429feac91a7027300f885c6",
+            None,
+        ),
+        (
+            "peptide(direction=N->C){Ala-Gly}",
+            "52fd2646260d209599bc94ac74603595599a3ce08b3a925f7a3efc190a3ea7ed",
+            Some("PEPTIDE1{A.G}$$$$V2.0"),
+        ),
+        (
+            "nucleic[DNA](direction=5->3){A-G-C-T}",
+            "8a92727d75b48ddb09eafc7a7e8e0834f7c175367c80a5cf9ac5a95d7ef43c08",
+            Some("DNA1{d(A)P.d(G)P.d(C)P.d(T)P}$$$$V2.0"),
+        ),
     ] {
         let cli = run_cli(&["identity", "-i", source]);
-        assert_eq!(cli.code, 5, "{source}: {}", cli.stderr);
-        assert!(
-            cli.stderr
-                .contains(&format!("Identity error: not InChI-able: {kind}")),
-            "{source}: {}",
-            cli.stderr
-        );
+        assert_eq!(cli.code, 0, "{source}: {}", cli.stderr);
+        let mut expected = format!("sequence-sha256: {digest}\n");
+        if let Some(helm) = helm {
+            expected.push_str(&format!("helm: {helm}\n"));
+        }
+        assert_eq!(cli.stdout, expected, "{source}");
+        assert_eq!(cli.stderr, "", "{source}");
     }
 }
 
@@ -772,6 +788,81 @@ fn peptide_normalises_whitespace_around_separators() {
     assert_eq!(codes, ["His", "Ser", "Gln"]);
 }
 
+#[test]
+fn peptide_accepts_one_letter_residue_codes_and_maps_them_to_three_letter_codes() {
+    let nodes = parse("peptide(direction=N->C){H-S-Q-G}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["His", "Ser", "Gln", "Gly"]);
+    assert!(node.residues.iter().all(|r| r.modification.is_none()));
+}
+
+#[test]
+fn peptide_maps_all_22_one_letter_codes_including_sec_and_pyl() {
+    let nodes = parse("peptide{A-R-N-D-C-Q-E-G-H-I-L-K-M-F-P-S-T-W-Y-V-U-O}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(
+        codes,
+        [
+            "Ala", "Arg", "Asn", "Asp", "Cys", "Gln", "Glu", "Gly", "His", "Ile", "Leu", "Lys",
+            "Met", "Phe", "Pro", "Ser", "Thr", "Trp", "Tyr", "Val", "Sec", "Pyl"
+        ]
+    );
+}
+
+#[test]
+fn peptide_supports_prefix_and_suffix_modifiers_on_one_letter_residues() {
+    let nodes = parse("peptide(direction=N->C){D-Ala-Ac-G-S-NH2-A-U}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Ala", "Gly", "Ser", "Ala", "Sec"]);
+    let mods: Vec<Option<&str>> = node
+        .residues
+        .iter()
+        .map(|r| r.modification.as_deref())
+        .collect();
+    assert_eq!(mods, [Some("D"), Some("Ac"), Some("NH2"), None, None]);
+}
+
+#[test]
+fn peptide_resolves_d_l_as_residues_before_one_letter_tokens_and_modifiers_before_three_letter_tokens(
+) {
+    // D-Ala is the D modification (three-letter residue follows).
+    let nodes = parse("peptide(direction=N->C){D-Ala-G}");
+    let node = peptide_of(&nodes);
+    let pairs: Vec<(&str, Option<&str>)> = node
+        .residues
+        .iter()
+        .map(|r| (r.code.as_str(), r.modification.as_deref()))
+        .collect();
+    assert_eq!(pairs, [("Ala", Some("D")), ("Gly", None)]);
+
+    // D-A-G is Asp-Ala-Gly (one-letter tokens follow).
+    let nodes = parse("peptide(direction=N->C){D-A-G}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Asp", "Ala", "Gly"]);
+
+    let nodes = parse("peptide(direction=N->C){A-D}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Ala", "Asp"]);
+
+    let nodes = parse("peptide(direction=N->C){L}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Leu"]);
+}
+
+#[test]
+fn peptide_canonicalises_one_letter_input_to_three_letter_text() {
+    assert_eq!(
+        text(&parse("peptide{A-G}")),
+        "peptide(direction=N->C){Ala-Gly}"
+    );
+}
+
 // -- peptide validation --------------------------------------------------
 
 #[test]
@@ -779,6 +870,19 @@ fn peptide_rejects_an_unknown_residue_token_naming_the_token() {
     let message = parse_error("peptide(direction=N->C){His-Xyz-Gln}");
     assert!(
         message.contains("unknown peptide residue \"Xyz\""),
+        "{message}"
+    );
+    assert!(
+        message.contains("a one-letter code such as A, G, S"),
+        "{message}"
+    );
+}
+
+#[test]
+fn peptide_rejects_an_unknown_one_letter_residue() {
+    let message = parse_error("peptide(direction=N->C){A-B-G}");
+    assert!(
+        message.contains("unknown peptide residue \"B\""),
         "{message}"
     );
 }
@@ -841,11 +945,20 @@ fn peptide_rejects_a_suffix_modifier_with_no_preceding_residue() {
 
 #[test]
 fn peptide_rejects_a_prefix_modifier_with_no_residue() {
-    let message = parse_error("peptide(direction=N->C){Ala-D}");
+    let message = parse_error("peptide(direction=N->C){Ala-Ac}");
     assert!(
-        message.contains("modifier \"D\" has no residue"),
+        message.contains("modifier \"Ac\" has no residue"),
         "{message}"
     );
+}
+
+#[test]
+fn peptide_resolves_a_trailing_d_as_the_aspartate_residue_not_a_modifier() {
+    let nodes = parse("peptide(direction=N->C){Ala-D}");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Ala", "Asp"]);
+    assert!(node.residues.iter().all(|r| r.modification.is_none()));
 }
 
 #[test]
@@ -1623,6 +1736,109 @@ fn helm_maps_dx_d_residues_to_the_d_modification() {
 }
 
 #[test]
+fn helm_maps_the_one_letter_codes_u_and_o_to_sec_and_pyl() {
+    let nodes = helm::parse_helm("PEPTIDE1{U.O}$$$$V2.0").expect("parses");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Sec", "Pyl"]);
+}
+
+#[test]
+fn helm_parses_bracketed_prefix_and_suffix_residue_modifications() {
+    let nodes = helm::parse_helm("PEPTIDE1{[Ac-Ala].G.[Ser-NH2]}$$$$V2.0").expect("parses");
+    let node = peptide_of(&nodes);
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Ala", "Gly", "Ser"]);
+    let mods: Vec<Option<&str>> = node
+        .residues
+        .iter()
+        .map(|r| r.modification.as_deref())
+        .collect();
+    assert_eq!(mods, [Some("Ac"), None, Some("NH2")]);
+}
+
+#[test]
+fn helm_parses_generic_terminal_caps_and_the_ac_am_aliases() {
+    let nodes = helm::parse_helm("PEPTIDE1{[N=Ac].A.G.[C=NH2]}$$$$V2.0").expect("parses");
+    let node = peptide_of(&nodes);
+    assert_eq!(node.n_cap.as_deref(), Some("Ac"));
+    assert_eq!(node.c_cap.as_deref(), Some("NH2"));
+
+    let nodes = helm::parse_helm("PEPTIDE1{[ac].A.G.[am]}$$$$V2.0").expect("parses");
+    let node = peptide_of(&nodes);
+    assert_eq!(node.n_cap.as_deref(), Some("Ac"));
+    assert_eq!(node.c_cap.as_deref(), Some("NH2"));
+    assert_eq!(text(&nodes), "peptide(direction=N->C,N=Ac,C=NH2){Ala-Gly}");
+}
+
+#[test]
+fn helm_parses_a_bracketed_modification_with_a_terminal_cap() {
+    let nodes = helm::parse_helm("PEPTIDE1{[N=Boc].[D-Ala].G.[C=OH]}$$$$V2.0").expect("parses");
+    let node = peptide_of(&nodes);
+    assert_eq!(node.n_cap.as_deref(), Some("Boc"));
+    assert_eq!(node.c_cap.as_deref(), Some("OH"));
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Ala", "Gly"]);
+    let mods: Vec<Option<&str>> = node
+        .residues
+        .iter()
+        .map(|r| r.modification.as_deref())
+        .collect();
+    assert_eq!(mods, [Some("D"), None]);
+}
+
+#[test]
+fn helm_parses_modified_bases_inside_the_sugar_parentheses() {
+    let nodes = helm::parse_helm("RNA1{R(A)P.R(U(m))P.R(C(m6A))P}$$$$V2.0").expect("parses");
+    let node = nucleic_of(&nodes);
+    let codes: Vec<&str> = node.bases.iter().map(|b| b.code.as_str()).collect();
+    assert_eq!(codes, ["A", "U", "C"]);
+    let mods: Vec<Option<&str>> = node
+        .bases
+        .iter()
+        .map(|b| b.modification.as_deref())
+        .collect();
+    assert_eq!(mods, [None, Some("m"), Some("m6A")]);
+}
+
+#[test]
+fn helm_parses_bare_modified_base_letters() {
+    let nodes = helm::parse_helm("DNA1{A.C(m5C)}$$$$V2.0").expect("parses");
+    let node = nucleic_of(&nodes);
+    let codes: Vec<&str> = node.bases.iter().map(|b| b.code.as_str()).collect();
+    assert_eq!(codes, ["A", "C"]);
+    let mods: Vec<Option<&str>> = node
+        .bases
+        .iter()
+        .map(|b| b.modification.as_deref())
+        .collect();
+    assert_eq!(mods, [None, Some("m5C")]);
+}
+
+#[test]
+fn helm_parses_nucleic_acid_terminal_caps() {
+    let nodes = helm::parse_helm("DNA1{[N=OH].d(A)P.d(T)P.[C=OH]}$$$$V2.0").expect("parses");
+    let node = nucleic_of(&nodes);
+    assert_eq!(node.n_cap.as_deref(), Some("OH"));
+    assert_eq!(node.c_cap.as_deref(), Some("OH"));
+    let codes: Vec<&str> = node.bases.iter().map(|b| b.code.as_str()).collect();
+    assert_eq!(codes, ["A", "T"]);
+}
+
+#[test]
+fn helm_rejects_a_base_modification_containing_whitespace() {
+    let message = helm_parse_error("RNA1{R(A(m 6))P}$$$$V2.0");
+    assert!(
+        message.starts_with("HELM parse error at offset 5:"),
+        "{message}"
+    );
+    assert!(
+        message.contains("base modification \"m 6\" must not contain whitespace"),
+        "{message}"
+    );
+}
+
+#[test]
 fn helm_accepts_a_trailing_newline_after_the_version_header() {
     let nodes = helm::parse_helm("PEPTIDE1{H.S}$$$$V2.0\n").expect("parses");
     let node = peptide_of(&nodes);
@@ -1715,11 +1931,21 @@ fn helm_emits_canonical_rna_helm_with_r_b_p_monomers() {
 }
 
 #[test]
+fn helm_emits_sec_and_pyl_as_one_letter_monomers() {
+    let nodes = parse("peptide{Sec-Pyl}");
+    assert_eq!(
+        helm::write_helm(&nodes).expect("writes"),
+        "PEPTIDE1{U.O}$$$$V2.0"
+    );
+}
+
+#[test]
 fn helm_round_trips_writes_back_through_parse() {
     for source in [
         "PEPTIDE1{H.S.Q}$$$$V2.0",
-        "DNA1{d(A)P.d(G)P.d(C)P.d(T)P}$$$$V2.0",
-        "RNA1{R(A)P.R(U)P.R(G)P}$$$$V2.0",
+        "PEPTIDE1{[N=Ac].[dA].G.[Ser-NH2].[C=OH]}$$$$V2.0",
+        "DNA1{[N=OH].d(A)P.d(G)P.d(C(m5C))P.[C=OH]}$$$$V2.0",
+        "RNA1{R(A)P.R(U(m))P.R(G)P}$$$$V2.0",
     ] {
         let nodes = helm::parse_helm(source).expect("parses");
         assert_eq!(helm::write_helm(&nodes).expect("writes"), source);
@@ -1727,79 +1953,149 @@ fn helm_round_trips_writes_back_through_parse() {
 }
 
 #[test]
-fn helm_rejects_a_reversed_peptide_direction() {
+fn helm_emits_a_reversed_peptide_direction_in_chemical_n_to_c_order() {
     let nodes = parse("peptide(direction=C->N){Ala-Gly}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
-    assert_eq!(
-        error.message,
-        "HELM output cannot express peptide direction \"C->N\" (only N->C)"
-    );
+    let written = helm::write_helm(&nodes).expect("writes");
+    assert_eq!(written, "PEPTIDE1{G.A}$$$$V2.0");
+    let back = helm::parse_helm(&written).expect("parses");
+    let node = peptide_of(&back);
+    assert_eq!(node.direction, "N->C");
+    let codes: Vec<&str> = node.residues.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["Gly", "Ala"]);
 }
 
 #[test]
-fn helm_rejects_peptide_terminal_caps() {
+fn helm_emits_peptide_terminal_caps_as_bracket_tokens() {
     let nodes = parse("peptide(direction=N->C,N=Ac){Ala}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
-    assert!(error
-        .message
-        .contains("cannot express peptide terminal caps"));
-    assert!(error.message.contains("N=\"Ac\""), "{}", error.message);
-    assert!(error.message.contains("C=nil"), "{}", error.message);
-}
-
-#[test]
-fn helm_rejects_peptide_modifications() {
-    let nodes = parse("peptide(direction=N->C){D-Ala}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
-    assert!(
-        error
-            .message
-            .contains("cannot express peptide modification \"D\""),
-        "{}",
-        error.message
-    );
-}
-
-#[test]
-fn helm_rejects_a_residue_without_a_one_letter_code() {
-    let nodes = parse("peptide(direction=N->C){Sec}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
-    assert!(
-        error
-            .message
-            .contains("no one-letter code for peptide residue \"Sec\""),
-        "{}",
-        error.message
-    );
-}
-
-#[test]
-fn helm_rejects_a_reversed_nucleic_acid_direction() {
-    let nodes = parse("nucleic[DNA](direction=3->5){A-G-C-T}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
     assert_eq!(
-        error.message,
-        "HELM output cannot express nucleic-acid direction \"3->5\" (only 5->3)"
+        helm::write_helm(&nodes).expect("writes"),
+        "PEPTIDE1{[N=Ac].A}$$$$V2.0"
+    );
+    let nodes = parse("peptide(direction=N->C,N=H,C=OH){Ala}");
+    assert_eq!(
+        helm::write_helm(&nodes).expect("writes"),
+        "PEPTIDE1{[N=H].A.[C=OH]}$$$$V2.0"
     );
 }
 
 #[test]
-fn helm_rejects_nucleic_acid_terminal_caps() {
-    let nodes = parse("nucleic[DNA](direction=5->3,N=OH){A-G}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
-    assert!(error
-        .message
-        .contains("cannot express nucleic-acid terminal caps"));
+fn helm_emits_peptide_modifications_in_their_bracketed_forms() {
+    let nodes = parse("peptide(direction=N->C){D-Ala}");
+    assert_eq!(
+        helm::write_helm(&nodes).expect("writes"),
+        "PEPTIDE1{[dA]}$$$$V2.0"
+    );
+    let nodes = parse("peptide(direction=N->C){Ac-Ala-Gly-Ala-NH2}");
+    assert_eq!(
+        helm::write_helm(&nodes).expect("writes"),
+        "PEPTIDE1{[Ac-Ala].G.[Ala-NH2]}$$$$V2.0"
+    );
 }
 
 #[test]
-fn helm_rejects_nucleic_acid_modifications() {
+fn helm_emits_a_reversed_nucleic_acid_direction_in_chemical_five_to_three_order() {
+    let nodes = parse("nucleic[DNA](direction=3->5){A-G-C-T}");
+    let written = helm::write_helm(&nodes).expect("writes");
+    assert_eq!(written, "DNA1{d(T)P.d(C)P.d(G)P.d(A)P}$$$$V2.0");
+    let back = helm::parse_helm(&written).expect("parses");
+    let node = nucleic_of(&back);
+    assert_eq!(node.direction, "5->3");
+    let codes: Vec<&str> = node.bases.iter().map(|b| b.code.as_str()).collect();
+    assert_eq!(codes, ["T", "C", "G", "A"]);
+}
+
+#[test]
+fn helm_emits_nucleic_acid_terminal_caps_as_bracket_tokens() {
+    let nodes = parse("nucleic[DNA](direction=5->3,N=OH){A-G}");
+    assert_eq!(
+        helm::write_helm(&nodes).expect("writes"),
+        "DNA1{[N=OH].d(A)P.d(G)P}$$$$V2.0"
+    );
+}
+
+#[test]
+fn helm_emits_nucleic_acid_modifications_inside_the_sugar_parentheses() {
     let nodes = parse("nucleic[RNA](direction=5->3){A-U(m)}");
-    let error = helm::write_helm(&nodes).expect_err("rejects");
+    assert_eq!(
+        helm::write_helm(&nodes).expect("writes"),
+        "RNA1{R(A)P.R(U(m))P}$$$$V2.0"
+    );
+}
+
+#[test]
+fn helm_rejected_modification_cases_round_trip_through_write_and_parse() {
+    let source = "peptide(direction=N->C,N=Boc,C=NH2){Ac-Ala-Gly-Ser-OH}";
+    let helm = helm::write_helm(&parse(source)).expect("writes");
+    assert_eq!(
+        helm,
+        "PEPTIDE1{[N=Boc].[Ac-Ala].G.[Ser-OH].[C=NH2]}$$$$V2.0"
+    );
+    let back = helm::parse_helm(&helm).expect("parses");
+    assert_eq!(text(&back), source);
+}
+
+#[test]
+fn helm_writer_rejects_caps_with_invalid_characters() {
+    let node = Node::Peptide(Peptide {
+        name: None,
+        direction: "N->C".to_string(),
+        n_cap: Some("A c".to_string()),
+        c_cap: None,
+        residues: vec![PeptideResidue {
+            code: "Ala".to_string(),
+            modification: None,
+        }],
+    });
+    let error = helm::write_helm(&[node]).expect_err("rejects");
     assert!(
         error
             .message
-            .contains("cannot express nucleic-acid modification \"m\""),
+            .contains("HELM output cannot express terminal cap \"A c\""),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn helm_writer_rejects_invalid_nucleic_acid_modification_characters() {
+    let node = Node::NucleicAcid(NucleicAcid {
+        name: None,
+        kind: "DNA".to_string(),
+        direction: "5->3".to_string(),
+        n_cap: None,
+        c_cap: None,
+        bases: vec![NucleicBase {
+            code: "C".to_string(),
+            modification: Some("m(5)".to_string()),
+        }],
+    });
+    let error = helm::write_helm(&[node]).expect_err("rejects");
+    assert!(
+        error
+            .message
+            .contains("HELM output cannot express nucleic-acid modification \"m(5)\""),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn helm_writer_rejects_an_unknown_peptide_modification() {
+    let node = Node::Peptide(Peptide {
+        name: None,
+        direction: "N->C".to_string(),
+        n_cap: None,
+        c_cap: None,
+        residues: vec![PeptideResidue {
+            code: "Ala".to_string(),
+            modification: Some("Xyz".to_string()),
+        }],
+    });
+    let error = helm::write_helm(&[node]).expect_err("rejects");
+    assert!(
+        error
+            .message
+            .contains("HELM output cannot express peptide modification \"Xyz\" on Ala"),
         "{}",
         error.message
     );
@@ -1971,15 +2267,60 @@ fn helm_rejects_an_unknown_d_residue() {
 
 #[test]
 fn helm_rejects_unsupported_monomer_brackets() {
-    let message = helm_parse_error("PEPTIDE1{[Ac].A}$$$$V2.0");
+    let message = helm_parse_error("PEPTIDE1{[Xyz].A}$$$$V2.0");
     assert!(
         message.starts_with("HELM parse error at offset 9:"),
         "{message}"
     );
     assert!(
-        message.contains("unsupported HELM peptide monomer \"[Ac]\""),
+        message.contains("unsupported HELM peptide monomer \"[Xyz]\""),
         "{message}"
     );
+}
+
+#[test]
+fn helm_rejects_an_unsupported_bracketed_modification() {
+    let message = helm_parse_error("PEPTIDE1{[Ac-Xyz]}$$$$V2.0");
+    assert!(
+        message.starts_with("HELM parse error at offset 9:"),
+        "{message}"
+    );
+    assert!(
+        message.contains("unsupported HELM peptide monomer"),
+        "{message}"
+    );
+}
+
+#[test]
+fn helm_rejects_terminal_caps_in_the_wrong_position() {
+    let message = helm_parse_error("PEPTIDE1{A.[N=Ac].G}$$$$V2.0");
+    assert!(
+        message.starts_with("HELM parse error at offset 11:"),
+        "{message}"
+    );
+    assert!(message.contains("must be the first monomer"), "{message}");
+    let message = helm_parse_error("PEPTIDE1{[C=OH].A}$$$$V2.0");
+    assert!(
+        message.starts_with("HELM parse error at offset 9:"),
+        "{message}"
+    );
+    assert!(message.contains("must be the last monomer"), "{message}");
+}
+
+#[test]
+fn helm_rejects_a_cap_only_polymer_section() {
+    let message = helm_parse_error("PEPTIDE1{[N=Ac]}$$$$V2.0");
+    assert!(
+        message.starts_with("HELM parse error at offset 9:"),
+        "{message}"
+    );
+    assert!(message.contains("contains no residues"), "{message}");
+}
+
+#[test]
+fn helm_rejects_a_cap_only_nucleic_section() {
+    let message = helm_parse_error("DNA1{[C=OH]}$$$$V2.0");
+    assert!(message.contains("contains no monomers"), "{message}");
 }
 
 #[test]
@@ -2182,20 +2523,27 @@ fn cli_exits_1_on_malformed_helm_with_from_helm() {
 
 #[test]
 fn cli_exits_2_on_unsupported_helm_egress_with_t_helm() {
-    let cli = run_cli(&[
-        "convert",
-        "-i",
-        "peptide(direction=C->N){Ala}",
-        "-t",
-        "helm",
-    ]);
+    let cli = run_cli(&["convert", "-i", "H_2O", "-t", "helm"]);
     assert_eq!(cli.code, 2);
     assert!(
         cli.stderr
-            .starts_with("Format error: HELM output cannot express"),
+            .starts_with("Format error: HELM output supports a peptide or nucleic-acid node"),
         "{}",
         cli.stderr
     );
+}
+
+#[test]
+fn cli_emits_reversed_peptide_helm_with_t_helm() {
+    let cli = run_cli(&[
+        "convert",
+        "-i",
+        "peptide(direction=C->N){Ala-Gly}",
+        "-t",
+        "helm",
+    ]);
+    assert_eq!(cli.code, 0, "{}", cli.stderr);
+    assert_eq!(cli.stdout.trim(), "PEPTIDE1{G.A}$$$$V2.0");
 }
 
 #[test]

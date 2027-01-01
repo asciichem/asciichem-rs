@@ -874,23 +874,25 @@ fn cross_check(molecule: &model::Molecule) -> Vec<Diagnostic> {
             )];
         }
     };
+    let computed_inchi = identity.inchi.as_deref().unwrap_or_default();
+    let computed_inchikey = identity.inchikey.as_deref().unwrap_or_default();
     molecule
         .identifiers
         .iter()
         .filter_map(|identifier| match identifier.convention.as_str() {
-            "inchi" if identifier.value != identity.inchi => Some(Diagnostic::error(
+            "inchi" if identifier.value != computed_inchi => Some(Diagnostic::error(
                 format!(
                     "InChI annotation does not match the drawn structure: \
                      annotated {}, computed {}",
-                    identifier.value, identity.inchi
+                    identifier.value, computed_inchi
                 ),
                 Some(molecule.diagnostic_label()),
             )),
-            "inchikey" if identifier.value != identity.inchikey => Some(Diagnostic::error(
+            "inchikey" if identifier.value != computed_inchikey => Some(Diagnostic::error(
                 format!(
                     "InChIKey annotation does not match the drawn structure: \
                      annotated {}, computed {}",
-                    identifier.value, identity.inchikey
+                    identifier.value, computed_inchikey
                 ),
                 Some(molecule.diagnostic_label()),
             )),

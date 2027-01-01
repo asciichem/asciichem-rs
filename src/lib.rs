@@ -65,6 +65,7 @@
 
 use std::sync::OnceLock;
 
+pub mod biologic_expansion;
 pub mod build;
 pub mod cif;
 pub mod citation;
