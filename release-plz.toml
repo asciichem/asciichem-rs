@@ -5,8 +5,12 @@
 
 [workspace]
 # GitHub releases are created on publish — downstream consumers key
-# off them.
+# off them. The release is opened as a draft so the release-integrity
+# job can attach the crate, CycloneDX SBOM and SLSA provenance before
+# publishing; releases are immutable once published, so assets cannot
+# be uploaded afterwards.
 git_release_enable = true
+git_release_draft = true
 
 # Update dependencies with `cargo update`
 dependencies_update = true
