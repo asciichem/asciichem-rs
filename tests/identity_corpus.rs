@@ -154,22 +154,22 @@ fn identity_family_is_byte_exact_in_process() {
                 }
             };
             let mut mismatch = Vec::new();
-            if identity.inchi != case.inchi {
+            if identity.inchi.as_deref() != Some(case.inchi.as_str()) {
                 mismatch.push(format!(
-                    "{}: inchi\n  recorded: {}\n  derived:  {}",
+                    "{}: inchi\n  recorded: {}\n  derived:  {:?}",
                     case.id, case.inchi, identity.inchi
                 ));
             }
-            if identity.inchikey != case.inchikey {
+            if identity.inchikey.as_deref() != Some(case.inchikey.as_str()) {
                 mismatch.push(format!(
-                    "{}: inchikey\n  recorded: {}\n  derived:  {}",
+                    "{}: inchikey\n  recorded: {}\n  derived:  {:?}",
                     case.id, case.inchikey, identity.inchikey
                 ));
             }
             if let Some(aux) = &case.aux {
-                if &identity.aux != aux {
+                if identity.aux.as_deref() != Some(aux.as_str()) {
                     mismatch.push(format!(
-                        "{}: aux\n  recorded: {}\n  derived:  {}",
+                        "{}: aux\n  recorded: {}\n  derived:  {:?}",
                         case.id, aux, identity.aux
                     ));
                 }

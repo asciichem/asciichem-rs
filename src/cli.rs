@@ -171,6 +171,9 @@ struct IdentityArgs {
     /// Path to the inchi-1 binary (not supported: the Rust engine derives in-process)
     #[arg(long)]
     engine_bin: Option<String>,
+    /// Expand a polymer, peptide, or nucleic acid to a structure and derive InChI/InChIKey
+    #[arg(long)]
+    expand: bool,
 }
 
 #[derive(Debug, Parser)]
@@ -814,14 +817,28 @@ fn cmd_identity(args: &IdentityArgs, out: &mut dyn Write) -> Result<(), Failure>
     let documents =
         ingest(&source, &args.from).map_err(|error| failure(5, "Identity error: ", error))?;
     let nodes: Vec<Node> = documents.into_iter().flatten().collect();
-    // Polymers, peptides, and nucleic acids have no InChI form; say so
-    // by name instead of the generic "needs exactly one molecule".
-    if let Some(kind) = nodes.iter().find_map(identity::not_inchi_able_kind) {
-        return Err(failure(
-            5,
-            "Identity error: ",
-            format!("not InChI-able: {kind}"),
-        ));
+    // Polymers, peptides, and nucleic acids carry a sequence-level
+    // identity (the canonical text digest plus HELM; with --expand the
+    // expanded structure's InChI/InChIKey) instead of a direct InChI.
+    if let Some(node) = nodes
+        .iter()
+        .find(|node| identity::not_inchi_able_kind(node).is_some())
+    {
+        let derived = identity::biologic_identity(node, args.expand)
+            .map_err(|error| failure(5, "Identity error: ", error.message()))?;
+        if let Some(digest) = &derived.sequence_sha256 {
+            emit(out, &format!("sequence-sha256: {digest}"));
+        }
+        if let Some(helm) = &derived.helm {
+            emit(out, &format!("helm: {helm}"));
+        }
+        if let Some(inchi) = &derived.inchi {
+            emit(out, inchi);
+        }
+        if let Some(inchikey) = &derived.inchikey {
+            emit(out, inchikey);
+        }
+        return Ok(());
     }
     let molecules = molecules_in(&nodes);
     if molecules.len() != 1 {
@@ -836,8 +853,12 @@ fn cmd_identity(args: &IdentityArgs, out: &mut dyn Write) -> Result<(), Failure>
     }
     let derived = identity::derive(molecules[0])
         .map_err(|error| failure(5, "Identity error: ", error.message()))?;
-    emit(out, &derived.inchi);
-    emit(out, &derived.inchikey);
+    if let Some(inchi) = &derived.inchi {
+        emit(out, inchi);
+    }
+    if let Some(inchikey) = &derived.inchikey {
+        emit(out, inchikey);
+    }
     Ok(())
 }
 

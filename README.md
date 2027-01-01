@@ -490,11 +490,16 @@ asciichem convert -i "peptide(direction=N->C){His-Ser}" -t helm
   traversed: element and valence checks skip them.
 - **Peptide** (`model::Peptide`) — `peptide[Name](direction=N->C,N=<cap>,C=<cap>){residues}`
   with `direction` `N->C` (default) or `C->N`. Residues are the 20
-  standard three-letter IUPAC codes plus `Sec` and `Pyl`, separated
-  by `-`; modifications are prefix (`D-`, `L-`, `Ac-`, `Boc-`,
-  `Fmoc-`) or suffix (`-NH2`, `-OH`) and ride `modification`. The
-  model keeps the authored residue order; renderers typeset N→C
-  order (a `C->N` spelling reverses it) with terminal caps.
+  standard three-letter IUPAC codes plus `Sec` and `Pyl`, or their
+  one-letter codes (`A`–`V`, `U` for Sec, `O` for Pyl), separated by
+  `-`; modifications are prefix (`D-`, `L-`, `Ac-`, `Boc-`, `Fmoc-`)
+  or suffix (`-NH2`, `-OH`) and ride `modification`. `D` and `L`
+  before a three-letter residue are prefix modifiers; before a
+  one-letter token (or at the end) they are the Asp/Leu residue codes
+  (`D-A-G` is Asp-Ala-Gly). One-letter input canonicalises to
+  three-letter text. The model keeps the authored residue order;
+  renderers typeset N→C order (a `C->N` spelling reverses it) with
+  terminal caps.
 - **Nucleic acid** (`model::NucleicAcid`) —
   `nucleic[Name](direction=5->3,N=<cap>,C=<cap>){bases}` with
   `direction` `5->3` (default) or `3->5`. DNA accepts `A C G T`,
@@ -520,16 +525,27 @@ asciichem convert -i "peptide(direction=N->C){His-Ser}" -t helm
   leading zeros and non-numeric values are errors);
   `biologic_sequence` reports unknown residue codes and bases outside
   a node's alphabet for directly constructed models.
-- **Identity posture** — `identity` rejects these nodes by name
-  (`not InChI-able: polymer`, `peptide`, `nucleic-acid`) rather than
-  forging an InChI: InChI has no layer for an unspecified degree of
-  polymerization or block copolymers; peptide/nucleic sequence digests
-  are deferred.
+- **Identity posture** — a polymer, peptide, or nucleic acid carries a
+  sequence-level identity instead of an InChI: `identity::biologic_identity`
+  (CLI `identity`) returns `sequence_sha256` (the SHA-256 of the
+  canonical text) and, for peptides and nucleic acids, `helm`. With
+  `expand = true` (CLI `--expand`), `biologic_expansion::expand`
+  expands a fixed-`n` single-block polymer (structural repeat units;
+  formula-compressed groups such as `C_6H_5` and annotated atoms such
+  as ring closures are rejected), a peptide, or an unmodified
+  nucleic-acid sequence to a discrete molecule within the 256-atom cap
+  and derives InChI/InChIKey through the engine. `not InChI-able:
+  <kind>` remains the engine-level rejection
+  (`identity::reject_not_inchi_able`) for a biologic node passed
+  directly to an InChI engine.
 - **HELM edge** — `helm::parse_helm` / `helm::write_helm` (CLI
-  `--from helm`, `-t helm`) support a strict minimal subset: one
-  `PEPTIDE1{...}` (three-letter or one-letter natural residues, `[dX]`
-  D-residues), `DNA1{d(A)P...}`, or `RNA1{R(A)P...}` section followed
-  by `$$$$V2.0`. Reversed direction, terminal caps, modifications,
+  `--from helm`, `-t helm`) support one `PEPTIDE1{...}`, `DNA1{...}`,
+  or `RNA1{...}` section followed by `$$$$V2.0`: three-letter or
+  one-letter natural residues, `[dX]` D-residues and bracketed residue
+  modifications (`[Ac-Ala]`, `[Ser-NH2]`), base modifications inside
+  the sugar parentheses (`R(U(m))P`), and terminal caps `[N=...]` /
+  `[C=...]` (ingest aliases `[ac]`/`[Ac]` and `[am]`/`[NH2]`).
+  Reversed directions are emitted in chemical order (N→C / 5'→3');
   other chemistries and malformed HELM raise positioned errors
   (`ParseError` on ingest, `FormatError` on egress).
 

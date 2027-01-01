@@ -1,28 +1,40 @@
 //! HELM (Hierarchical Editing Language for Macromolecules) ingest and
-//! egress edge (asciichem-ruby#353): the Rust mirror of
-//! `AsciiChem::Helm`. HELM is an exchange notation, not a native
-//! AsciiChem syntax: [`parse_helm`] maps a minimal supported subset to
-//! the native `Peptide` / `NucleicAcid` nodes, and [`write_helm`]
-//! emits the canonical HELM back.
+//! egress edge (asciichem-ruby#353, asciichem-ruby#374): the Rust
+//! mirror of `AsciiChem::Helm`. HELM is an exchange notation, not a
+//! native AsciiChem syntax: [`parse_helm`] maps the supported subset to
+//! the native `Peptide` / `NucleicAcid` nodes, and [`write_helm`] emits
+//! the canonical HELM back.
 //!
 //! Supported subset:
 //! - `PEPTIDE1{His.Ser.Gln}$$$$V2.0` — natural amino acids as
-//!   three-letter codes or one-letter codes (`H.S.Q`), and `[dX]`
-//!   D-residues (`[dA]` → Ala with modification `D`), in N→C order.
+//!   three-letter codes or one-letter codes (`H.S.Q`, including `U`
+//!   for Sec and `O` for Pyl); `[dX]` D-residues (`[dA]` -> Ala with
+//!   modification `D`); bracketed residue modifications
+//!   `[Ac-Ala]`/`[Ala-NH2]` (prefix and suffix modifiers); and
+//!   terminal caps `[N=Ac]`/`[C=NH2]` (plus the aliases `[ac]`/`[Ac]`
+//!   at the N-terminus and `[am]`/`[NH2]` at the C-terminus).
 //! - `DNA1{d(A)P.d(G)P.d(C)P.d(T)P}$$$$V2.0` or `DNA1{A.G.C.T}` —
-//!   the optional `P` after each `d(B)`, or bare base letters.
+//!   the optional `P` after each `d(B)`, or bare base letters; a
+//!   modification is carried inside the sugar parentheses as
+//!   `d(C(m6A))P` (bare `C(m6A)` also accepted); terminal caps as
+//!   `[N=OH]` / `[C=OH]`.
 //! - `RNA1{R(A)P.R(U)P}$$$$V2.0` or `RNA1{A.U}`.
 //!
-//! Everything outside the native node (other chemistries, monomer
-//! brackets, connections, caps, modifications) is rejected with a
-//! positioned `ParseError` naming the offset.
+//! Sequences are always written in chemical order (N->C for peptides,
+//! 5'->3' for nucleic acids): a reversed AsciiChem direction is emitted
+//! in chemical order, and ingest always produces the default direction
+//! (`N->C` / `5->3`). Everything outside the supported subset (other
+//! chemistries, connection sections) is rejected with a positioned
+//! `ParseError` naming the offset.
 
 use std::fmt;
 
 use crate::model::{
-    nucleic_bases, nucleic_other_base, ruby_inspect, Node, NucleicAcid, NucleicBase, Peptide,
-    PeptideResidue, NUCLEIC_DEFAULT_DIRECTION, NUCLEIC_KINDS, PEPTIDE_DEFAULT_DIRECTION,
-    PEPTIDE_RESIDUE_CODES,
+    is_ruby_space, nucleic_bases, nucleic_other_base, peptide_code_for_letter,
+    peptide_letter_for_code, ruby_class_name, ruby_inspect, ruby_strip, Node, NucleicAcid,
+    NucleicBase, Peptide, PeptideResidue, NUCLEIC_DEFAULT_DIRECTION, NUCLEIC_KINDS,
+    PEPTIDE_DEFAULT_DIRECTION, PEPTIDE_PREFIX_MODIFIERS, PEPTIDE_RESIDUE_CODES,
+    PEPTIDE_SUFFIX_MODIFIERS,
 };
 use crate::ParseError;
 
@@ -34,48 +46,10 @@ pub const HELM_HEADER: &str = "$$$$";
 
 const SUPPORTED_SECTIONS: [&str; 3] = ["PEPTIDE1", "DNA1", "RNA1"];
 
-/// One-letter ⟷ three-letter natural amino-acid codes (the reference's
-/// `PEPTIDE_ONE_LETTER`).
-const PEPTIDE_ONE_LETTER: [(&str, &str); 20] = [
-    ("A", "Ala"),
-    ("R", "Arg"),
-    ("N", "Asn"),
-    ("D", "Asp"),
-    ("C", "Cys"),
-    ("Q", "Gln"),
-    ("E", "Glu"),
-    ("G", "Gly"),
-    ("H", "His"),
-    ("I", "Ile"),
-    ("L", "Leu"),
-    ("K", "Lys"),
-    ("M", "Met"),
-    ("F", "Phe"),
-    ("P", "Pro"),
-    ("S", "Ser"),
-    ("T", "Thr"),
-    ("W", "Trp"),
-    ("Y", "Tyr"),
-    ("V", "Val"),
-];
-
-fn one_letter_to_code(letter: &str) -> Option<&'static str> {
-    PEPTIDE_ONE_LETTER
-        .iter()
-        .find(|(one, _)| *one == letter)
-        .map(|(_, code)| *code)
-}
-
-fn code_to_one_letter(code: &str) -> Option<&'static str> {
-    PEPTIDE_ONE_LETTER
-        .iter()
-        .find(|(_, three)| *three == code)
-        .map(|(one, _)| *one)
-}
-
 /// HELM egress failure — the reference's `FormatError`: the model has
-/// no minimal-HELM form (reversed direction, terminal caps,
-/// modifications, non-biologic nodes). Never a silent simplification.
+/// no HELM form (non-biologic nodes, an invalid modification, a base
+/// outside the kind's alphabet, an empty sequence). Never a silent
+/// simplification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormatError {
     pub message: String,
@@ -119,7 +93,7 @@ pub fn parse_helm(source: &str) -> Result<Vec<Node>, ParseError> {
     };
     let header_index = char_offset(text, header_byte);
     let version_offset = header_index + HELM_HEADER.len();
-    let version = text[header_byte + HELM_HEADER.len()..].trim();
+    let version = ruby_strip(&text[header_byte + HELM_HEADER.len()..]);
     if version != HELM_VERSION {
         return Err(helm_error(
             &format!(
@@ -172,7 +146,7 @@ fn parse_section(section: &str) -> Result<Vec<Node>, ParseError> {
             char_offset(section, closing_byte) + 1,
         ));
     }
-    let payload = &section[body_byte..section.len() - 1];
+    let payload = &section[body_byte..closing_byte];
     match name {
         "PEPTIDE1" => peptide_node(payload, body_offset),
         "DNA1" => nucleic_node("DNA", payload, body_offset),
@@ -201,16 +175,131 @@ fn section_name(section: &str) -> Option<(&str, usize)> {
 
 // -- parsing -------------------------------------------------------------
 
+/// Generic terminal cap token `\\A\\[([NC])=([^\\[\\]\\s]+)\\]\\z`:
+/// `(side, value)`.
+fn cap_pattern(token: &str) -> Option<(&'static str, &str)> {
+    let inner = token.strip_prefix('[')?.strip_suffix(']')?;
+    let (side, value) = inner.split_once('=')?;
+    let side = match side {
+        "N" => "N",
+        "C" => "C",
+        _ => return None,
+    };
+    if value.is_empty() {
+        return None;
+    }
+    if value
+        .chars()
+        .any(|ch| ch == '[' || ch == ']' || is_ruby_space(ch))
+    {
+        return None;
+    }
+    Some((side, value))
+}
+
+/// Generic terminal cap token `[N=...]` / `[C=...]`. Only the first
+/// token may be an N cap and only the last a C cap.
+fn generic_cap(
+    token: &str,
+    offset: usize,
+    token_count: usize,
+    index: usize,
+    kind: &str,
+) -> Result<Option<(&'static str, String)>, ParseError> {
+    let Some((side, value)) = cap_pattern(token) else {
+        return Ok(None);
+    };
+    if side == "N" && index > 0 {
+        return Err(helm_error(
+            &format!(
+                "HELM {kind} N-terminal cap {} must be the first monomer",
+                ruby_inspect(token)
+            ),
+            offset,
+        ));
+    }
+    if side == "C" && index != token_count - 1 {
+        return Err(helm_error(
+            &format!(
+                "HELM {kind} C-terminal cap {} must be the last monomer",
+                ruby_inspect(token)
+            ),
+            offset,
+        ));
+    }
+    Ok(Some((side, value.to_string())))
+}
+
+/// Pistoia-style cap aliases: `[ac]`/`[Ac]` as the first monomer is an
+/// N-terminal Ac cap, `[am]`/`[NH2]` as the last is a C-terminal NH2
+/// cap.
+fn alias_cap(
+    token: &str,
+    offset: usize,
+    token_count: usize,
+    index: usize,
+) -> Result<Option<(&'static str, String)>, ParseError> {
+    match token {
+        "[ac]" | "[Ac]" => {
+            if index != 0 {
+                return Err(helm_error(
+                    &format!(
+                        "HELM peptide N-terminal cap {} must be the first monomer",
+                        ruby_inspect(token)
+                    ),
+                    offset,
+                ));
+            }
+            Ok(Some(("N", "Ac".to_string())))
+        }
+        "[am]" | "[NH2]" => {
+            if index != token_count - 1 {
+                return Err(helm_error(
+                    &format!(
+                        "HELM peptide C-terminal cap {} must be the last monomer",
+                        ruby_inspect(token)
+                    ),
+                    offset,
+                ));
+            }
+            Ok(Some(("C", "NH2".to_string())))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn peptide_node(payload: &str, body_offset: usize) -> Result<Vec<Node>, ParseError> {
+    let tokens = split_monomers(payload, body_offset, "peptide")?;
+    let token_count = tokens.len();
+    let mut n_cap: Option<String> = None;
+    let mut c_cap: Option<String> = None;
     let mut residues = Vec::new();
-    for (token, offset) in split_monomers(payload, body_offset, "peptide")? {
-        residues.push(parse_peptide_monomer(token, offset)?);
+    for (index, (token, offset)) in tokens.iter().enumerate() {
+        let cap = match generic_cap(token, *offset, token_count, index, "peptide")? {
+            Some(cap) => Some(cap),
+            None => alias_cap(token, *offset, token_count, index)?,
+        };
+        if let Some((side, value)) = cap {
+            if side == "N" {
+                n_cap = Some(value);
+            } else {
+                c_cap = Some(value);
+            }
+        } else {
+            residues.push(parse_peptide_monomer(token, *offset)?);
+        }
+    }
+    if residues.is_empty() {
+        return Err(helm_error(
+            "HELM peptide polymer contains no residues",
+            body_offset,
+        ));
     }
     Ok(vec![Node::Peptide(Peptide {
         name: None,
         direction: PEPTIDE_DEFAULT_DIRECTION.to_string(),
-        n_cap: None,
-        c_cap: None,
+        n_cap,
+        c_cap,
         residues,
     })])
 }
@@ -225,7 +314,7 @@ fn parse_peptide_monomer(token: &str, offset: usize) -> Result<PeptideResidue, P
         if let (Some(letter), None) = (chars.next(), chars.next()) {
             if letter.is_ascii_uppercase() {
                 let letter = letter.to_string();
-                let Some(code) = one_letter_to_code(&letter) else {
+                let Some(code) = peptide_code_for_letter(&letter) else {
                     return Err(helm_error(
                         &format!("unknown D-residue {} in HELM peptide", ruby_inspect(token)),
                         offset,
@@ -239,46 +328,148 @@ fn parse_peptide_monomer(token: &str, offset: usize) -> Result<PeptideResidue, P
         }
     }
     if token.starts_with('[') {
-        return Err(helm_error(
-            &format!(
-                "unsupported HELM peptide monomer {} (only natural residues and [dX] D-residues are supported)",
-                ruby_inspect(token)
-            ),
-            offset,
-        ));
+        return bracket_modified_residue(token, offset);
     }
-    let code = match one_letter_to_code(token) {
-        Some(code) => code,
-        None if PEPTIDE_RESIDUE_CODES.contains(&token) => token,
-        None => {
-            return Err(helm_error(
-                &format!(
-                    "unknown HELM peptide monomer {} (expected a one-letter or three-letter natural amino-acid code)",
-                    ruby_inspect(token)
-                ),
-                offset,
-            ))
-        }
+    let code = match peptide_code_for_letter(token) {
+        Some(code) => code.to_string(),
+        None => three_letter_residue(token, offset)?.to_string(),
     };
     Ok(PeptideResidue {
-        code: code.to_string(),
+        code,
         modification: None,
     })
 }
 
+/// `\A\[([A-Za-z0-9]+)-([A-Za-z0-9]+)\]\z` -> `(first, second)`.
+fn split_bracket_modification(token: &str) -> Option<(&str, &str)> {
+    let inner = token.strip_prefix('[')?.strip_suffix(']')?;
+    let (first, second) = inner.split_once('-')?;
+    if first.is_empty() || second.is_empty() {
+        return None;
+    }
+    if !first.chars().all(|ch| ch.is_ascii_alphanumeric())
+        || !second.chars().all(|ch| ch.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    Some((first, second))
+}
+
+/// Bracketed residue modifications in canonical label form:
+/// `[Ac-Ala]`, `[Boc-Gly]`, `[Ala-NH2]`, `[Ser-OH]`.
+fn bracket_modified_residue(token: &str, offset: usize) -> Result<PeptideResidue, ParseError> {
+    if let Some((first, second)) = split_bracket_modification(token) {
+        if PEPTIDE_PREFIX_MODIFIERS.contains(&first) && PEPTIDE_RESIDUE_CODES.contains(&second) {
+            return Ok(PeptideResidue {
+                code: second.to_string(),
+                modification: Some(first.to_string()),
+            });
+        }
+        if PEPTIDE_RESIDUE_CODES.contains(&first) && PEPTIDE_SUFFIX_MODIFIERS.contains(&second) {
+            return Ok(PeptideResidue {
+                code: first.to_string(),
+                modification: Some(second.to_string()),
+            });
+        }
+    }
+    Err(helm_error(
+        &format!(
+            "unsupported HELM peptide monomer {} (only natural residues, [dX] D-residues, \
+             bracketed modifications such as [Ac-Ala] or [Ala-NH2], and terminal caps are supported)",
+            ruby_inspect(token)
+        ),
+        offset,
+    ))
+}
+
+fn three_letter_residue(token: &str, offset: usize) -> Result<&'static str, ParseError> {
+    if let Some(code) = PEPTIDE_RESIDUE_CODES
+        .iter()
+        .find(|code| **code == token)
+        .copied()
+    {
+        return Ok(code);
+    }
+    Err(helm_error(
+        &format!(
+            "unknown HELM peptide monomer {} (expected a one-letter or three-letter natural amino-acid code)",
+            ruby_inspect(token)
+        ),
+        offset,
+    ))
+}
+
 fn nucleic_node(kind: &str, payload: &str, body_offset: usize) -> Result<Vec<Node>, ParseError> {
+    let tokens = split_monomers(payload, body_offset, "nucleic-acid")?;
+    let token_count = tokens.len();
+    let mut n_cap: Option<String> = None;
+    let mut c_cap: Option<String> = None;
     let mut bases = Vec::new();
-    for (token, offset) in split_monomers(payload, body_offset, "nucleic-acid")? {
-        bases.push(parse_nucleic_monomer(kind, token, offset)?);
+    for (index, (token, offset)) in tokens.iter().enumerate() {
+        if let Some((side, value)) =
+            generic_cap(token, *offset, token_count, index, "nucleic-acid")?
+        {
+            if side == "N" {
+                n_cap = Some(value);
+            } else {
+                c_cap = Some(value);
+            }
+        } else {
+            bases.push(parse_nucleic_monomer(kind, token, *offset)?);
+        }
+    }
+    if bases.is_empty() {
+        return Err(helm_error(
+            "HELM nucleic-acid polymer contains no monomers",
+            body_offset,
+        ));
     }
     Ok(vec![Node::NucleicAcid(NucleicAcid {
         name: None,
         kind: kind.to_string(),
         direction: NUCLEIC_DEFAULT_DIRECTION.to_string(),
-        n_cap: None,
-        c_cap: None,
+        n_cap,
+        c_cap,
         bases,
     })])
+}
+
+/// Parses a base letter plus an optional parenthesised modification:
+/// `([ACGTU])(?:\(([^()]+)\))?\z`.
+fn base_with_modification(body: &str) -> Option<(&'static str, Option<&str>)> {
+    let mut chars = body.chars();
+    let letter = match chars.next()? {
+        'A' => "A",
+        'C' => "C",
+        'G' => "G",
+        'T' => "T",
+        'U' => "U",
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    if rest.is_empty() {
+        return Some((letter, None));
+    }
+    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    if inner.is_empty() || inner.contains('(') || inner.contains(')') {
+        return None;
+    }
+    Some((letter, Some(inner)))
+}
+
+/// `\A([dR])\(([ACGTU])(?:\(([^()]+)\))?\)P?\z` -> (sugar, letter,
+/// modification).
+fn sugar_monomer(token: &str) -> Option<(&'static str, &'static str, Option<&str>)> {
+    let (sugar, rest) = if let Some(rest) = token.strip_prefix("d(") {
+        ("d", rest)
+    } else {
+        ("R", token.strip_prefix("R(")?)
+    };
+    // The sugar closes with `)` and an optional trailing `P`.
+    let without_p = rest.strip_suffix('P').unwrap_or(rest);
+    let body = without_p.strip_suffix(')')?;
+    let (letter, modification) = base_with_modification(body)?;
+    Some((sugar, letter, modification))
 }
 
 fn parse_nucleic_monomer(
@@ -286,7 +477,7 @@ fn parse_nucleic_monomer(
     token: &str,
     offset: usize,
 ) -> Result<NucleicBase, ParseError> {
-    if let Some((sugar, letter)) = sugar_monomer(token) {
+    if let Some((sugar, letter, modification)) = sugar_monomer(token) {
         let expected = if kind == "DNA" { "d" } else { "R" };
         if sugar != expected {
             return Err(helm_error(
@@ -297,14 +488,10 @@ fn parse_nucleic_monomer(
                 offset,
             ));
         }
-        return nucleic_base(kind, letter, token, offset);
+        return nucleic_base(kind, letter, modification, token, offset);
     }
-    let mut chars = token.chars();
-    if let (Some(letter), None) = (chars.next(), chars.next()) {
-        if matches!(letter, 'A' | 'C' | 'G' | 'T' | 'U') {
-            let letter = letter.to_string();
-            return nucleic_base(kind, &letter, token, offset);
-        }
+    if let Some((letter, modification)) = base_with_modification(token) {
+        return nucleic_base(kind, letter, modification, token, offset);
     }
     Err(helm_error(
         &format!("unsupported HELM {kind}1 monomer {}", ruby_inspect(token)),
@@ -312,36 +499,29 @@ fn parse_nucleic_monomer(
     ))
 }
 
-/// `\A([dR])\(([ACGTU])\)P?\z` → (sugar, base letter).
-fn sugar_monomer(token: &str) -> Option<(&'static str, &'static str)> {
-    let (sugar, rest) = if let Some(rest) = token.strip_prefix("d(") {
-        ("d", rest)
-    } else {
-        ("R", token.strip_prefix("R(")?)
-    };
-    let body = rest.strip_suffix(")P").or_else(|| rest.strip_suffix(')'))?;
-    let letter = match body {
-        "A" => "A",
-        "C" => "C",
-        "G" => "G",
-        "T" => "T",
-        "U" => "U",
-        _ => return None,
-    };
-    Some((sugar, letter))
-}
-
 fn nucleic_base(
     kind: &str,
-    letter: &str,
+    letter: &'static str,
+    modification: Option<&str>,
     token: &str,
     offset: usize,
 ) -> Result<NucleicBase, ParseError> {
+    if let Some(modification) = modification {
+        if modification.chars().any(is_ruby_space) {
+            return Err(helm_error(
+                &format!(
+                    "HELM {kind}1 base modification {} must not contain whitespace",
+                    ruby_inspect(modification)
+                ),
+                offset,
+            ));
+        }
+    }
     let allowed = nucleic_bases(kind).unwrap_or(&[]);
     if allowed.contains(&letter) {
         return Ok(NucleicBase {
             code: letter.to_string(),
-            modification: None,
+            modification: modification.map(str::to_string),
         });
     }
     if Some(letter) == nucleic_other_base(kind) {
@@ -383,7 +563,7 @@ fn split_monomers<'a>(
         if raw.is_empty() {
             return Err(helm_error(&format!("empty HELM {kind} monomer"), offset));
         }
-        if raw != raw.trim() {
+        if raw != ruby_strip(raw) {
             return Err(helm_error(
                 &format!("whitespace is not allowed in a HELM {kind} monomer"),
                 offset,
@@ -398,12 +578,18 @@ fn split_monomers<'a>(
 // -- writing -------------------------------------------------------------
 
 /// Emits canonical HELM for a peptide or nucleic-acid node (or a
-/// formula holding exactly one of them). Reversed direction, terminal
-/// caps, and modifications have no minimal-HELM form and raise a
-/// `FormatError`; the model is never silently simplified (the
-/// reference's `Helm.write`).
+/// formula holding exactly one of them). Sequences are emitted in
+/// chemical order, so reversed directions are expressed by reversing
+/// the monomer order; modifications and terminal caps have a
+/// documented bracket form (the reference's `Helm.write`).
 pub fn write_helm(nodes: &[Node]) -> Result<String, FormatError> {
     let node = single_node(nodes)?;
+    write_helm_node(node)
+}
+
+/// Emits canonical HELM for a single node (the reference's
+/// `Helm.write(node)` form).
+pub fn write_helm_node(node: &Node) -> Result<String, FormatError> {
     match node {
         Node::Peptide(peptide) => write_peptide(peptide),
         Node::NucleicAcid(nucleic) => write_nucleic(nucleic),
@@ -424,99 +610,64 @@ fn single_node(nodes: &[Node]) -> Result<&Node, FormatError> {
     Ok(&nodes[0])
 }
 
-fn ruby_class_name(node: &Node) -> &'static str {
-    match node {
-        Node::Atom(_) => "AsciiChem::Model::Atom",
-        Node::Bond(_) => "AsciiChem::Model::Bond",
-        Node::Group(_) => "AsciiChem::Model::Group",
-        Node::Molecule(_) => "AsciiChem::Model::Molecule",
-        Node::Adduct(_) => "AsciiChem::Model::Adduct",
-        Node::Electron(_) => "AsciiChem::Model::Electron",
-        Node::Cell(_) => "AsciiChem::Model::Cell",
-        Node::Reaction(_) => "AsciiChem::Model::Reaction",
-        Node::ReactionCascade(_) => "AsciiChem::Model::ReactionCascade",
-        Node::ElectronConfiguration(_) => "AsciiChem::Model::ElectronConfiguration",
-        Node::Mechanism(_) => "AsciiChem::Model::Mechanism",
-        Node::Crystal(_) => "AsciiChem::Model::Crystal",
-        Node::Spectrum(_) => "AsciiChem::Model::Spectrum",
-        Node::Calculation(_) => "AsciiChem::Model::Calculation",
-        Node::ZMatrix(_) => "AsciiChem::Model::ZMatrix",
-        Node::Polymer(_) => "AsciiChem::Model::Polymer",
-        Node::Peptide(_) => "AsciiChem::Model::Peptide",
-        Node::NucleicAcid(_) => "AsciiChem::Model::NucleicAcid",
-        Node::EmbeddedMath(_) => "AsciiChem::Model::EmbeddedMath",
-        Node::Text(_) => "AsciiChem::Model::Text",
-    }
-}
-
-/// `nil` or the Ruby-inspect-quoted string (the reference's
-/// `#{value.inspect}` over a nullable attribute).
-fn ruby_option_inspect(value: &Option<String>) -> String {
-    match value {
-        Some(text) => ruby_inspect(text),
-        None => "nil".to_string(),
-    }
-}
-
 fn write_peptide(peptide: &Peptide) -> Result<String, FormatError> {
-    if peptide.direction != PEPTIDE_DEFAULT_DIRECTION {
-        return Err(format_error(format!(
-            "HELM output cannot express peptide direction {} (only N->C)",
-            ruby_inspect(&peptide.direction)
-        )));
-    }
-    if peptide.n_cap.is_some() || peptide.c_cap.is_some() {
-        return Err(format_error(format!(
-            "HELM output cannot express peptide terminal caps (N={}, C={})",
-            ruby_option_inspect(&peptide.n_cap),
-            ruby_option_inspect(&peptide.c_cap)
-        )));
-    }
     if peptide.residues.is_empty() {
         return Err(format_error(
             "HELM output needs at least one peptide residue",
         ));
     }
-    let mut letters = Vec::with_capacity(peptide.residues.len());
-    for residue in &peptide.residues {
-        letters.push(peptide_letter(residue)?);
+    let mut tokens: Vec<String> = Vec::new();
+    if let Some(n_cap) = &peptide.n_cap {
+        tokens.push(cap_token("N", n_cap)?);
+    }
+    for residue in peptide.n_to_c_residues() {
+        tokens.push(peptide_monomer_text(residue)?);
+    }
+    if let Some(c_cap) = &peptide.c_cap {
+        tokens.push(cap_token("C", c_cap)?);
     }
     Ok(format!(
         "PEPTIDE1{{{}}}{HELM_HEADER}{HELM_VERSION}",
-        letters.join(".")
+        tokens.join(".")
     ))
 }
 
-fn peptide_letter(residue: &PeptideResidue) -> Result<&'static str, FormatError> {
-    if let Some(modification) = &residue.modification {
-        return Err(format_error(format!(
-            "HELM output cannot express peptide modification {} on {} (only unmodified natural residues)",
+fn peptide_monomer_text(residue: &PeptideResidue) -> Result<String, FormatError> {
+    let letter = peptide_letter_for_code(&residue.code);
+    match residue.modification.as_deref() {
+        None | Some("") => {
+            let Some(letter) = letter else {
+                return Err(format_error(format!(
+                    "HELM output has no one-letter code for peptide residue {}",
+                    ruby_inspect(&residue.code)
+                )));
+            };
+            Ok(letter.to_string())
+        }
+        Some("D") => {
+            let Some(letter) = letter else {
+                return Err(format_error(format!(
+                    "HELM output has no one-letter code for peptide residue {}",
+                    ruby_inspect(&residue.code)
+                )));
+            };
+            Ok(format!("[d{letter}]"))
+        }
+        Some(modification) if PEPTIDE_PREFIX_MODIFIERS.contains(&modification) => {
+            Ok(format!("[{modification}-{}]", residue.code))
+        }
+        Some(modification) if PEPTIDE_SUFFIX_MODIFIERS.contains(&modification) => {
+            Ok(format!("[{}-{modification}]", residue.code))
+        }
+        Some(modification) => Err(format_error(format!(
+            "HELM output cannot express peptide modification {} on {}",
             ruby_inspect(modification),
             residue.code
-        )));
+        ))),
     }
-    code_to_one_letter(&residue.code).ok_or_else(|| {
-        format_error(format!(
-            "HELM output has no one-letter code for peptide residue {}",
-            ruby_inspect(&residue.code)
-        ))
-    })
 }
 
 fn write_nucleic(node: &NucleicAcid) -> Result<String, FormatError> {
-    if node.direction != NUCLEIC_DEFAULT_DIRECTION {
-        return Err(format_error(format!(
-            "HELM output cannot express nucleic-acid direction {} (only 5->3)",
-            ruby_inspect(&node.direction)
-        )));
-    }
-    if node.n_cap.is_some() || node.c_cap.is_some() {
-        return Err(format_error(format!(
-            "HELM output cannot express nucleic-acid terminal caps (N={}, C={})",
-            ruby_option_inspect(&node.n_cap),
-            ruby_option_inspect(&node.c_cap)
-        )));
-    }
     if !NUCLEIC_KINDS.contains(&node.kind.as_str()) {
         return Err(format_error(format!(
             "HELM output has no nucleic-acid kind {} (allowed: {})",
@@ -529,25 +680,24 @@ fn write_nucleic(node: &NucleicAcid) -> Result<String, FormatError> {
             "HELM output needs at least one nucleic-acid base",
         ));
     }
-    let mut monomers = Vec::with_capacity(node.bases.len());
-    for base in &node.bases {
-        monomers.push(nucleic_monomer_text(&node.kind, base)?);
+    let mut tokens: Vec<String> = Vec::new();
+    if let Some(n_cap) = &node.n_cap {
+        tokens.push(cap_token("N", n_cap)?);
+    }
+    for base in node.five_to_three_bases() {
+        tokens.push(nucleic_monomer_text(&node.kind, base)?);
+    }
+    if let Some(c_cap) = &node.c_cap {
+        tokens.push(cap_token("C", c_cap)?);
     }
     Ok(format!(
         "{}1{{{}}}{HELM_HEADER}{HELM_VERSION}",
         node.kind,
-        monomers.join(".")
+        tokens.join(".")
     ))
 }
 
 fn nucleic_monomer_text(kind: &str, base: &NucleicBase) -> Result<String, FormatError> {
-    if let Some(modification) = &base.modification {
-        return Err(format_error(format!(
-            "HELM output cannot express nucleic-acid modification {} on base {}",
-            ruby_inspect(modification),
-            base.code
-        )));
-    }
     let allowed = nucleic_bases(kind).unwrap_or(&[]);
     if !allowed.contains(&base.code.as_str()) {
         return Err(format_error(format!(
@@ -556,6 +706,39 @@ fn nucleic_monomer_text(kind: &str, base: &NucleicBase) -> Result<String, Format
             allowed.join(", ")
         )));
     }
+    let modification = base.modification.as_deref();
+    if let Some(modification) = modification {
+        if modification
+            .chars()
+            .any(|ch| ch == '(' || ch == ')' || ch == '.' || is_ruby_space(ch))
+        {
+            return Err(format_error(format!(
+                "HELM output cannot express nucleic-acid modification {} on base {}",
+                ruby_inspect(modification),
+                base.code
+            )));
+        }
+    }
+    let monomer = match modification {
+        Some(modification) if !modification.is_empty() => format!("{}({modification})", base.code),
+        _ => base.code.clone(),
+    };
     let sugar = if kind == "DNA" { "d" } else { "R" };
-    Ok(format!("{sugar}({})P", base.code))
+    Ok(format!("{sugar}({monomer})P"))
+}
+
+/// `[N=value]` / `[C=value]`; a cap that is empty or carries
+/// whitespace/brackets has no HELM form.
+fn cap_token(side: &str, value: &str) -> Result<String, FormatError> {
+    if value.is_empty()
+        || value
+            .chars()
+            .any(|ch| ch == '[' || ch == ']' || is_ruby_space(ch))
+    {
+        return Err(format_error(format!(
+            "HELM output cannot express terminal cap {}",
+            ruby_inspect(value)
+        )));
+    }
+    Ok(format!("[{side}={value}]"))
 }

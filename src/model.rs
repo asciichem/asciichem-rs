@@ -742,6 +742,53 @@ pub const PEPTIDE_RESIDUE_CODES: [&str; 22] = [
     "Ala", "Arg", "Asn", "Asp", "Cys", "Gln", "Glu", "Gly", "His", "Ile", "Leu", "Lys", "Met",
     "Phe", "Pro", "Ser", "Thr", "Trp", "Tyr", "Val", "Sec", "Pyl",
 ];
+/// One-letter residue shorthand accepted by the parser, mapped to the
+/// canonical three-letter code: the 20 standard amino acids plus
+/// selenocysteine (`U` -> `Sec`) and pyrrolysine (`O` -> `Pyl`)
+/// (asciichem-ruby#375).
+pub const PEPTIDE_ONE_LETTER_CODES: [(&str, &str); 22] = [
+    ("A", "Ala"),
+    ("R", "Arg"),
+    ("N", "Asn"),
+    ("D", "Asp"),
+    ("C", "Cys"),
+    ("Q", "Gln"),
+    ("E", "Glu"),
+    ("G", "Gly"),
+    ("H", "His"),
+    ("I", "Ile"),
+    ("L", "Leu"),
+    ("K", "Lys"),
+    ("M", "Met"),
+    ("F", "Phe"),
+    ("P", "Pro"),
+    ("S", "Ser"),
+    ("T", "Thr"),
+    ("W", "Trp"),
+    ("Y", "Tyr"),
+    ("V", "Val"),
+    ("U", "Sec"),
+    ("O", "Pyl"),
+];
+
+/// The canonical three-letter residue code for a one-letter code
+/// (`A` -> `Ala`, `U` -> `Sec`, `O` -> `Pyl`), or `None`.
+pub fn peptide_code_for_letter(letter: &str) -> Option<&'static str> {
+    PEPTIDE_ONE_LETTER_CODES
+        .iter()
+        .find(|(one, _)| *one == letter)
+        .map(|(_, code)| *code)
+}
+
+/// The one-letter code for a three-letter residue code (`Ala` -> `A`,
+/// `Sec` -> `U`, `Pyl` -> `O`), or `None`.
+pub fn peptide_letter_for_code(code: &str) -> Option<&'static str> {
+    PEPTIDE_ONE_LETTER_CODES
+        .iter()
+        .find(|(_, three)| *three == code)
+        .map(|(one, _)| *one)
+}
+
 /// Modifiers written after the residue (`Ala-NH2`); every other
 /// modifier is a prefix (`D-Ala`, `Ac-Ala`, `Boc-Ala`, `Fmoc-Ala`).
 pub const PEPTIDE_SUFFIX_MODIFIERS: [&str; 2] = ["NH2", "OH"];
@@ -1049,6 +1096,44 @@ pub enum Node {
     NucleicAcid(NucleicAcid),
     EmbeddedMath(String),
     Text(String),
+}
+
+/// The Ruby class name of a node — the reference's `node.class` in
+/// error messages (`AsciiChem::Model::Peptide`).
+pub(crate) fn ruby_class_name(node: &Node) -> &'static str {
+    match node {
+        Node::Atom(_) => "AsciiChem::Model::Atom",
+        Node::Bond(_) => "AsciiChem::Model::Bond",
+        Node::Group(_) => "AsciiChem::Model::Group",
+        Node::Molecule(_) => "AsciiChem::Model::Molecule",
+        Node::Adduct(_) => "AsciiChem::Model::Adduct",
+        Node::Electron(_) => "AsciiChem::Model::Electron",
+        Node::Cell(_) => "AsciiChem::Model::Cell",
+        Node::Reaction(_) => "AsciiChem::Model::Reaction",
+        Node::ReactionCascade(_) => "AsciiChem::Model::ReactionCascade",
+        Node::ElectronConfiguration(_) => "AsciiChem::Model::ElectronConfiguration",
+        Node::Mechanism(_) => "AsciiChem::Model::Mechanism",
+        Node::Crystal(_) => "AsciiChem::Model::Crystal",
+        Node::Spectrum(_) => "AsciiChem::Model::Spectrum",
+        Node::Calculation(_) => "AsciiChem::Model::Calculation",
+        Node::ZMatrix(_) => "AsciiChem::Model::ZMatrix",
+        Node::Polymer(_) => "AsciiChem::Model::Polymer",
+        Node::Peptide(_) => "AsciiChem::Model::Peptide",
+        Node::NucleicAcid(_) => "AsciiChem::Model::NucleicAcid",
+        Node::EmbeddedMath(_) => "AsciiChem::Model::EmbeddedMath",
+        Node::Text(_) => "AsciiChem::Model::Text",
+    }
+}
+
+/// Ruby `String#strip`: leading/trailing ASCII whitespace and NUL
+/// (unlike Rust `trim`, which also strips Unicode whitespace).
+pub(crate) fn ruby_strip(text: &str) -> &str {
+    text.trim_matches(|ch: char| ch == '\0' || is_ruby_space(ch))
+}
+
+/// Ruby's `\s` / `String#strip` ASCII whitespace set (` \t\n\v\f\r`).
+pub(crate) fn is_ruby_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r')
 }
 
 impl Molecule {

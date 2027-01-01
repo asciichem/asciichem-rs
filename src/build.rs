@@ -13,8 +13,8 @@ use crate::model::{
     HalfCell, Identifier, Mechanism, MechanismStep, Molecule, Name, Node, NucleicAcid, NucleicBase,
     Peptide, PeptideResidue, Polymer, PolymerBlock, Reaction, ReactionCascade, Spectrum,
     SpectrumPeak, ZMatrix, ZRow, NUCLEIC_DEFAULT_DIRECTION, NUCLEIC_DIRECTIONS,
-    PEPTIDE_DEFAULT_DIRECTION, PEPTIDE_DIRECTIONS, PEPTIDE_PREFIX_MODIFIERS, PEPTIDE_RESIDUE_CODES,
-    PEPTIDE_SUFFIX_MODIFIERS, POLYMER_PARAM_ORDER,
+    PEPTIDE_DEFAULT_DIRECTION, PEPTIDE_DIRECTIONS, PEPTIDE_ONE_LETTER_CODES,
+    PEPTIDE_PREFIX_MODIFIERS, PEPTIDE_RESIDUE_CODES, PEPTIDE_SUFFIX_MODIFIERS, POLYMER_PARAM_ORDER,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1418,8 +1418,7 @@ fn parse_peptide_residues(body: Option<&str>) -> Result<Vec<PeptideResidue>> {
     let Some(body) = body else {
         return Err(peptide_body_required());
     };
-    let mut residues: Vec<PeptideResidue> = Vec::new();
-    let mut pending_prefix: Option<String> = None;
+    let mut tokens: Vec<&str> = Vec::new();
     for (index, raw) in body.split('-').enumerate() {
         let token = raw.trim();
         if token.is_empty() {
@@ -1428,7 +1427,13 @@ fn parse_peptide_residues(body: Option<&str>) -> Result<Vec<PeptideResidue>> {
                 index + 1
             )));
         }
-        pending_prefix = consume_peptide_token(token, &mut residues, pending_prefix)?;
+        tokens.push(token);
+    }
+    let mut residues: Vec<PeptideResidue> = Vec::new();
+    let mut pending_prefix: Option<String> = None;
+    for (index, token) in tokens.iter().enumerate() {
+        let next_token = tokens.get(index + 1).copied();
+        pending_prefix = consume_peptide_token(token, next_token, &mut residues, pending_prefix)?;
     }
     if let Some(prefix) = pending_prefix {
         return Err(BuildError::Invalid(format!(
@@ -1442,42 +1447,105 @@ fn parse_peptide_residues(body: Option<&str>) -> Result<Vec<PeptideResidue>> {
     Ok(residues)
 }
 
+/// A residue token's canonical three-letter code: a three-letter code
+/// as authored, or a one-letter code mapped through
+/// [`PEPTIDE_ONE_LETTER_CODES`]. `D` and `L` double as prefix
+/// modifiers, so they are resolved in [`consume_peptide_token`] before
+/// reaching this lookup.
+fn peptide_residue_code(token: &str) -> Option<&'static str> {
+    if PEPTIDE_RESIDUE_CODES.contains(&token) {
+        return PEPTIDE_RESIDUE_CODES
+            .iter()
+            .find(|code| **code == token)
+            .copied();
+    }
+    PEPTIDE_ONE_LETTER_CODES
+        .iter()
+        .find(|(one, _)| *one == token)
+        .map(|(_, code)| *code)
+}
+
+/// One-letter `D` and `L` are both amino-acid codes (Asp, Leu) and
+/// prefix modifiers. A modifier reading wins only when the next token
+/// is a three-letter residue token (`D-Ala`) or another prefix
+/// modifier (`D-Ac-Ala`), preserving the existing modifier syntax;
+/// before a one-letter residue token (or at the end) the token is the
+/// one-letter residue, so one-letter sequences may use D and L freely
+/// (`D-A-G` is Asp-Ala-Gly).
+fn prefix_modifier_token(token: &str, next_token: Option<&str>) -> bool {
+    if !PEPTIDE_PREFIX_MODIFIERS.contains(&token) {
+        return false;
+    }
+    let is_one_letter = PEPTIDE_ONE_LETTER_CODES
+        .iter()
+        .any(|(one, _)| *one == token);
+    if !is_one_letter {
+        return true;
+    }
+    match next_token {
+        Some(next) => {
+            PEPTIDE_RESIDUE_CODES.contains(&next) || PEPTIDE_PREFIX_MODIFIERS.contains(&next)
+        }
+        None => false,
+    }
+}
+
+fn unknown_peptide_residue(token: &str) -> BuildError {
+    let modifiers: Vec<&str> = PEPTIDE_PREFIX_MODIFIERS
+        .iter()
+        .chain(PEPTIDE_SUFFIX_MODIFIERS.iter())
+        .copied()
+        .collect();
+    BuildError::Invalid(format!(
+        "unknown peptide residue {} (expected a three-letter IUPAC code such as Ala, Gly, Ser, \
+         a one-letter code such as A, G, S, or a modifier {})",
+        ruby_inspect(token),
+        modifiers.join(", ")
+    ))
+}
+
 fn consume_peptide_token(
     token: &str,
+    next_token: Option<&str>,
     residues: &mut Vec<PeptideResidue>,
     pending_prefix: Option<String>,
 ) -> Result<Option<String>> {
-    if PEPTIDE_RESIDUE_CODES.contains(&token) {
-        residues.push(PeptideResidue {
-            code: token.to_string(),
-            modification: pending_prefix,
-        });
-        return Ok(None);
-    }
-    if PEPTIDE_PREFIX_MODIFIERS.contains(&token) {
-        if let Some(prefix) = pending_prefix {
+    if let Some(prefix) = pending_prefix {
+        if let Some(code) = peptide_residue_code(token) {
+            residues.push(PeptideResidue {
+                code: code.to_string(),
+                modification: Some(prefix),
+            });
+            return Ok(None);
+        }
+        if PEPTIDE_PREFIX_MODIFIERS.contains(&token) {
             return Err(BuildError::Invalid(format!(
                 "peptide residue modifier {} has no residue before {}",
                 ruby_inspect(&prefix),
                 ruby_inspect(token)
             )));
         }
+        if PEPTIDE_SUFFIX_MODIFIERS.contains(&token) {
+            attach_peptide_suffix(residues, token)?;
+            return Ok(Some(prefix));
+        }
+        return Err(unknown_peptide_residue(token));
+    }
+    if prefix_modifier_token(token, next_token) {
         return Ok(Some(token.to_string()));
+    }
+    if let Some(code) = peptide_residue_code(token) {
+        residues.push(PeptideResidue {
+            code: code.to_string(),
+            modification: None,
+        });
+        return Ok(None);
     }
     if PEPTIDE_SUFFIX_MODIFIERS.contains(&token) {
         attach_peptide_suffix(residues, token)?;
-        return Ok(pending_prefix);
+        return Ok(None);
     }
-    let modifiers: Vec<&str> = PEPTIDE_PREFIX_MODIFIERS
-        .iter()
-        .chain(PEPTIDE_SUFFIX_MODIFIERS.iter())
-        .copied()
-        .collect();
-    Err(BuildError::Invalid(format!(
-        "unknown peptide residue {} (expected a three-letter IUPAC code such as Ala, Gly, Ser, or a modifier {})",
-        ruby_inspect(token),
-        modifiers.join(", ")
-    )))
+    Err(unknown_peptide_residue(token))
 }
 
 fn attach_peptide_suffix(residues: &mut [PeptideResidue], token: &str) -> Result<()> {

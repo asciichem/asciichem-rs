@@ -25,14 +25,24 @@ use crate::model;
 use crate::molfile::write_molfile;
 #[cfg(test)]
 use crate::molfile::write_molfile_unlaid;
+use sha2::{Digest, Sha256};
 
-/// The derived identity of a structure: the standard InChI string,
-/// its AuxInfo line, and the InChIKey.
+/// The derived identity of a structure — the reference's
+/// `AsciiChem::Inchi::Identity`: the standard InChI string, its
+/// InChIKey (and the Rust AuxInfo line) for a molecule; for a biologic
+/// node (polymer, peptide, nucleic-acid) the sequence-level identity:
+/// `sequence_sha256` (the SHA-256 hex of the canonical Text form) and
+/// `helm` (the canonical HELM where the HELM edge can express the
+/// node). With expansion opted in, the expanded structure's
+/// InChI/InChIKey are populated too. Every field stays `None` when the
+/// derivation does not populate it — never a forged string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
-    pub inchi: String,
-    pub aux: String,
-    pub inchikey: String,
+    pub inchi: Option<String>,
+    pub inchikey: Option<String>,
+    pub sequence_sha256: Option<String>,
+    pub helm: Option<String>,
+    pub aux: Option<String>,
 }
 
 /// The documented kind name when the node has no InChI form
@@ -71,9 +81,11 @@ pub fn derive_from_molfile(molfile: &str) -> chemomer::Result<Identity> {
     let aux = engine.aux_string()?;
     let inchikey = engine.inchikey()?;
     Ok(Identity {
-        inchi,
-        aux,
-        inchikey,
+        inchi: Some(inchi),
+        inchikey: Some(inchikey),
+        sequence_sha256: None,
+        helm: None,
+        aux: Some(aux),
     })
 }
 
@@ -120,9 +132,67 @@ pub fn derive_from_smiles(smiles: &str) -> chemomer::Result<Identity> {
     let aux = engine.aux_string()?;
     let inchikey = engine.inchikey()?;
     Ok(Identity {
-        inchi,
-        aux,
-        inchikey,
+        inchi: Some(inchi),
+        inchikey: Some(inchikey),
+        sequence_sha256: None,
+        helm: None,
+        aux: Some(aux),
+    })
+}
+
+/// The SHA-256 hex digest of a string (the reference's
+/// `Digest::SHA256.hexdigest`).
+fn sha256_hex(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Derives the sequence-level identity of a biologic node (a polymer,
+/// peptide, or nucleic acid) — the reference's `Inchi.identity_for`
+/// biologic path (asciichem-ruby#373). `sequence_sha256` is the
+/// SHA-256 hex of the node's canonical Text form; `helm` is the
+/// canonical HELM for peptides and nucleic acids (`None` for
+/// polymers). Works without an InChI engine: no engine is consulted
+/// unless `expand` is opted in. With `expand`, the node is expanded to
+/// a discrete molecule ([`crate::biologic_expansion::expand`]) and its
+/// InChI/InChIKey are populated through the in-process engine.
+pub fn biologic_identity(node: &model::Node, expand: bool) -> chemomer::Result<Identity> {
+    if not_inchi_able_kind(node).is_none() {
+        return Err(chemomer::Error::new(format!(
+            "not a biologic node: {}",
+            model::ruby_class_name(node)
+        )));
+    }
+    let digest = sha256_hex(&node.to_string());
+    let helm = match node {
+        model::Node::Peptide(_) | model::Node::NucleicAcid(_) => Some(
+            crate::helm::write_helm_node(node)
+                .map_err(|error| chemomer::Error::new(error.message))?,
+        ),
+        _ => None,
+    };
+    if !expand {
+        return Ok(Identity {
+            inchi: None,
+            inchikey: None,
+            sequence_sha256: Some(digest),
+            helm,
+            aux: None,
+        });
+    }
+    let molecule = crate::biologic_expansion::expand(node)
+        .map_err(|error| chemomer::Error::new(error.message))?;
+    let derived = derive(&molecule)?;
+    Ok(Identity {
+        inchi: derived.inchi,
+        inchikey: derived.inchikey,
+        sequence_sha256: Some(digest),
+        helm,
+        aux: None,
     })
 }
 
@@ -155,9 +225,15 @@ mod tests {
     #[test]
     fn water_derives_the_recorded_identity() {
         let identity = identity("H-O-H");
-        assert_eq!(identity.inchi, "InChI=1S/H2O/h1H2");
-        assert_eq!(identity.inchikey, "XLYOFNOQVPJJNP-UHFFFAOYSA-N");
-        assert!(identity.aux.starts_with("AuxInfo=1/0/N:"));
+        assert_eq!(identity.inchi.as_deref(), Some("InChI=1S/H2O/h1H2"));
+        assert_eq!(
+            identity.inchikey.as_deref(),
+            Some("XLYOFNOQVPJJNP-UHFFFAOYSA-N")
+        );
+        assert!(identity
+            .aux
+            .as_deref()
+            .is_some_and(|aux| aux.starts_with("AuxInfo=1/0/N:")));
     }
 
     #[test]
@@ -168,8 +244,14 @@ mod tests {
         // digits), so the strict build accepts what ASCII branch input
         // cannot express.
         let identity = derive(&smiles_molecule("CC(=O)O")).expect("identity derives");
-        assert_eq!(identity.inchi, "InChI=1S/C2H4O2/c1-2(3)4/h1H3,(H,3,4)");
-        assert_eq!(identity.inchikey, "QTBSBXVTEAMEQO-UHFFFAOYSA-N");
+        assert_eq!(
+            identity.inchi.as_deref(),
+            Some("InChI=1S/C2H4O2/c1-2(3)4/h1H3,(H,3,4)")
+        );
+        assert_eq!(
+            identity.inchikey.as_deref(),
+            Some("QTBSBXVTEAMEQO-UHFFFAOYSA-N")
+        );
     }
 
     #[test]
@@ -209,8 +291,14 @@ mod tests {
     #[test]
     fn benzene_pairs_the_ring_closure() {
         let identity = identity("C1=C-C=C-C=C1");
-        assert_eq!(identity.inchi, "InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H");
-        assert_eq!(identity.inchikey, "UHOVQNZJYSORNB-UHFFFAOYSA-N");
+        assert_eq!(
+            identity.inchi.as_deref(),
+            Some("InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H")
+        );
+        assert_eq!(
+            identity.inchikey.as_deref(),
+            Some("UHOVQNZJYSORNB-UHFFFAOYSA-N")
+        );
     }
 
     #[test]
@@ -220,14 +308,23 @@ mod tests {
         // it as the V2000 aromatic bond code 4. The identifier is the
         // same benzene Kekulé either way — the oracle normalizes.
         let identity = derive(&smiles_molecule("c1ccccc1")).expect("identity derives");
-        assert_eq!(identity.inchi, "InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H");
+        assert_eq!(
+            identity.inchi.as_deref(),
+            Some("InChI=1S/C6H6/c1-2-4-6-5-3-1/h1-6H")
+        );
     }
 
     #[test]
     fn ethanol_derives_the_linear_chain() {
         let identity = identity("C-C-O");
-        assert_eq!(identity.inchi, "InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3");
-        assert_eq!(identity.inchikey, "LFQSCWFLJHTTHZ-UHFFFAOYSA-N");
+        assert_eq!(
+            identity.inchi.as_deref(),
+            Some("InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3")
+        );
+        assert_eq!(
+            identity.inchikey.as_deref(),
+            Some("LFQSCWFLJHTTHZ-UHFFFAOYSA-N")
+        );
     }
 
     #[test]
@@ -236,8 +333,14 @@ mod tests {
         // engine speaks the /q layer. (Recorded from the engine, which
         // is oracle-gated by the chemomer corpus.)
         let identity = identity("C-O^-");
-        assert_eq!(identity.inchi, "InChI=1S/CH3O/c1-2/h1H3/q-1");
-        assert_eq!(identity.inchikey, "NBTOZLQBSIZIKS-UHFFFAOYSA-N");
+        assert_eq!(
+            identity.inchi.as_deref(),
+            Some("InChI=1S/CH3O/c1-2/h1H3/q-1")
+        );
+        assert_eq!(
+            identity.inchikey.as_deref(),
+            Some("NBTOZLQBSIZIKS-UHFFFAOYSA-N")
+        );
     }
 
     #[test]
@@ -246,8 +349,11 @@ mod tests {
         // identity speaks the /i layer and the key carries the isotope
         // flag block.
         let identity = identity("^13C-H");
-        assert_eq!(identity.inchi, "InChI=1S/CH4/h1H4/i1+1");
-        assert_eq!(identity.inchikey, "VNWKTOKETHGBQD-OUBTZVSYSA-N");
+        assert_eq!(identity.inchi.as_deref(), Some("InChI=1S/CH4/h1H4/i1+1"));
+        assert_eq!(
+            identity.inchikey.as_deref(),
+            Some("VNWKTOKETHGBQD-OUBTZVSYSA-N")
+        );
     }
 
     #[test]
@@ -318,7 +424,7 @@ mod tests {
         // coalesces a lone neutral oxygen to water (the oracle's
         // lone-atom rule — the same family as a lone H reading H2).
         let identity = identity("O");
-        assert_eq!(identity.inchi, "InChI=1S/H2O/h1H2");
+        assert_eq!(identity.inchi.as_deref(), Some("InChI=1S/H2O/h1H2"));
     }
 
     #[test]

@@ -49,7 +49,7 @@ fn the_local_smiles_path_derives_the_recorded_identities() {
         let recorded = case["inchi"].as_str().expect("recorded inchi");
         ran += 1;
         match asciichem::identity::derive_from_smiles(smiles) {
-            Ok(identity) if identity.inchi == recorded => {}
+            Ok(identity) if identity.inchi.as_deref() == Some(recorded) => {}
             Ok(identity) => {
                 failures.push(format!("{id}: {:?} != oracle {recorded:?}", identity.inchi));
             }
