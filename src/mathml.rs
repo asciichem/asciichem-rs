@@ -10,7 +10,7 @@ use crate::model::{Bond, Node, Reaction};
 /// with the corpus L2 goldens. Constructs outside the model subset
 /// raise `ParseError` with an `unsupported` message.
 pub fn render(input: &str) -> Result<String, crate::ParseError> {
-    render_formula(&crate::parse_nodes(input)?)
+    render_formula(&crate::parse_nodes_deep(input)?)
 }
 
 /// Renders presentation MathML for already-built nodes — the

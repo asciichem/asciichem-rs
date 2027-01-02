@@ -318,6 +318,16 @@ pub fn parse_nodes(input: &str) -> Result<Vec<model::Node>, ParseError> {
     worker::parse(move || parse_nodes_direct(&owned))
 }
 
+/// Parses on the deep-stack worker unconditionally: the acceptance and
+/// MathML entry points historically ran on a generous stack, and some
+/// rejected inputs recurse deeply before failing. The worker is
+/// persistent, so this still avoids the old per-call fresh-thread spawn.
+pub(crate) fn parse_nodes_deep(input: &str) -> Result<Vec<model::Node>, ParseError> {
+    check_limits(input, true)?;
+    let owned = input.trim().to_string();
+    worker::parse(move || parse_nodes_direct(&owned))
+}
+
 /// The parse itself — runs ON the deep-stack worker. Internal: never
 /// call from inside another worker job (the worker is single-threaded;
 /// nesting self-deadlocks).
@@ -378,7 +388,7 @@ pub fn parse(input: &str) -> Result<(), ParseError> {
     // The acceptance probe is parse AND build: a capture tree the
     // builder rejects (the structure reference's dot-components, for
     // one) is a rejection, exactly as the other runtimes' parse entry
-    // points classify it. `parse_nodes` also enforces the resource
-    // limits and picks the inline/worker path.
-    parse_nodes(input).map(|_| ())
+    // points classify it. `parse_nodes_deep` enforces the resource
+    // limits and reuses the persistent deep-stack worker.
+    parse_nodes_deep(input).map(|_| ())
 }
