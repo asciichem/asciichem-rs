@@ -1,0 +1,67 @@
+{
+  "schema": "asciichem-benchmark-workload/v1",
+  "id": "shared-micro",
+  "description": "The shared cross-runtime micro workload: ten canonical inputs from the shared AsciiChem syntax. Every implementation parses each input and checks that the canonical Text output matches expectedText before timing.",
+  "inputs": [
+    {
+      "id": "water",
+      "source": "H_2O",
+      "expectedText": "H_2O",
+      "tags": ["molecule", "subscript"]
+    },
+    {
+      "id": "calcium-ion",
+      "source": "Ca^2+",
+      "expectedText": "Ca^2+",
+      "tags": ["atom", "charge"]
+    },
+    {
+      "id": "sulfate-ion",
+      "source": "SO_4^2-",
+      "expectedText": "SO_4^2-",
+      "tags": ["molecule", "charge"]
+    },
+    {
+      "id": "lactic-acid-stereo",
+      "source": "(R)-CH_3CH(OH)COOH",
+      "expectedText": "(R)-CH_3CH(OH)COOH",
+      "tags": ["molecule", "stereo", "group"]
+    },
+    {
+      "id": "combustion",
+      "source": "2H_2 + O_2 -> 2H_2O",
+      "expectedText": "2H_2 + O_2 -> 2H_2O",
+      "tags": ["reaction", "subscript"]
+    },
+    {
+      "id": "haber",
+      "source": "N_2 + 3H_2 <=>[Fe][400C] 2NH_3",
+      "expectedText": "N_2 + 3H_2 <=>[Fe][400C] 2NH_3",
+      "tags": ["reaction", "equilibrium", "condition"]
+    },
+    {
+      "id": "cyclohexane-ring",
+      "source": "C1-C-C-C-C-C1",
+      "expectedText": "C1-C-C-C-C-C1",
+      "tags": ["ring", "bond"]
+    },
+    {
+      "id": "ethanol",
+      "source": "CH_3-CH_2-OH",
+      "expectedText": "CH_3-CH_2-OH",
+      "tags": ["molecule", "bond"]
+    },
+    {
+      "id": "annotated-carbon-14",
+      "source": "^14C @name(\"carbon-14\") @cas(\"14104-86-4\")",
+      "expectedText": "^14C @name(\"carbon-14\") @cas(\"14104-86-4\")",
+      "tags": ["atom", "isotope", "annotation"]
+    },
+    {
+      "id": "reaction-cascade",
+      "source": "A ->[heat] B ->[cool] C",
+      "expectedText": "A ->[heat] B ->[cool] C",
+      "tags": ["reaction", "cascade", "condition"]
+    }
+  ]
+}

@@ -10,6 +10,10 @@ permissions: read-all
 env:
   # The leptris engine the crate links — the same pin the CI suite uses.
   LEPTRIS_REF: v1.9.418
+  # The shared benchmark contract (asciichem-tests/benchmarks). Pinned
+  # to the commit that added the contract; bump deliberately when the
+  # contract changes.
+  BENCH_CONTRACT_REF: e46df77e3f7a772465e211638a4f926777d43547
 
 jobs:
   # The shared-workload benchmark (#185): parse and parse + text
@@ -22,6 +26,14 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout the benchmark contract (asciichem-tests)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: asciichem/asciichem-tests
+          ref: ${{ env.BENCH_CONTRACT_REF }}
+          path: .asciichem-tests
+      - name: Verify the vendored benchmark workload matches the contract
+        run: cmp benchmarks/workload.json .asciichem-tests/benchmarks/workload.json
       - name: Install utf8proc (libleptris dependency)
         run: |
           sudo apt-get update
@@ -58,6 +70,8 @@ jobs:
       # numbers are the workload's own timings, not the build's wall time.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Run the shared-workload benchmark
+        env:
+          BENCH_JSON: ${{ runner.temp }}/benchmark.json
         run: |
           rustc --version
           cargo run --release --example workload | tee "$RUNNER_TEMP/benchmark.txt"
@@ -67,3 +81,8 @@ jobs:
             cat "$RUNNER_TEMP/benchmark.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark result
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-result
+          path: ${{ runner.temp }}/benchmark.json
