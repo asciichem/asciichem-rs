@@ -63,7 +63,7 @@
 //! binary — the eleven commands the Ruby CLI ships, one dispatch, the
 //! contract (stdout shapes + exit codes) testable offline.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub mod biologic_expansion;
 pub mod build;
@@ -103,6 +103,7 @@ pub mod wire;
 pub mod xyz;
 
 use parsanol::portable::grammar::Grammar;
+use parsanol::portable::parser_analysis::ParserAnalysis;
 use parsanol::{AstArena, PargArtifact, PortableParser};
 
 const ARTIFACT: &str = include_str!("../artifacts/asciichem.json");
@@ -183,25 +184,34 @@ fn limit_error(message: String) -> ParseError {
     }
 }
 
-/// Validates `source` against the resource limits. `nesting: false`
+/// Validates `source` against the resource limits and returns the
+/// bracket nesting depth (0 when `nesting` is false). `nesting: false`
 /// skips the bracket-depth scan (input grammars without bracket
 /// structure).
-pub(crate) fn check_limits(source: &str, nesting: bool) -> Result<(), ParseError> {
+pub(crate) fn check_limits_and_depth(source: &str, nesting: bool) -> Result<usize, ParseError> {
     if source.len() > MAX_INPUT_BYTES {
         return Err(limit_error(format!(
             "{} bytes exceeds the {MAX_INPUT_BYTES}-byte limit",
             source.len()
         )));
     }
-    if nesting {
-        let depth = nesting_depth(source);
-        if depth > MAX_NESTING_DEPTH {
-            return Err(limit_error(format!(
-                "nesting depth {depth} exceeds the {MAX_NESTING_DEPTH} limit"
-            )));
-        }
+    if !nesting {
+        return Ok(0);
     }
-    Ok(())
+    let depth = nesting_depth(source);
+    if depth > MAX_NESTING_DEPTH {
+        return Err(limit_error(format!(
+            "nesting depth {depth} exceeds the {MAX_NESTING_DEPTH} limit"
+        )));
+    }
+    Ok(depth)
+}
+
+/// Validates `source` against the resource limits. `nesting: false`
+/// skips the bracket-depth scan (input grammars without bracket
+/// structure).
+pub(crate) fn check_limits(source: &str, nesting: bool) -> Result<(), ParseError> {
+    check_limits_and_depth(source, nesting).map(|_| ())
 }
 
 pub fn grammar() -> Result<&'static Grammar, ParseError> {
@@ -216,6 +226,19 @@ pub fn grammar() -> Result<&'static Grammar, ParseError> {
     loaded.as_ref().map_err(|message| ParseError {
         message: message.clone(),
     })
+}
+
+/// The parser's pure grammar analyses, computed once for the static
+/// AsciiChem grammar and shared by every parse. Constructing a
+/// `PortableParser` with `new` recomputes them per call; on the
+/// 910-atom grammar that was a measurable slice of every short parse.
+fn parser_analysis() -> Result<&'static Arc<ParserAnalysis>, ParseError> {
+    static CELL: OnceLock<Arc<ParserAnalysis>> = OnceLock::new();
+    if let Some(analysis) = CELL.get() {
+        return Ok(analysis);
+    }
+    let grammar = grammar()?;
+    Ok(CELL.get_or_init(|| Arc::new(ParserAnalysis::compute(grammar))))
 }
 
 /// Stack reserved for the recursive PEG engine. Deeply nested input
@@ -286,12 +309,22 @@ const INLINE_PARSE_MAX: usize = 16 * 1024;
 const INLINE_PARSE_DEPTH: usize = 16;
 
 pub fn parse_nodes(input: &str) -> Result<Vec<model::Node>, ParseError> {
-    check_limits(input, true)?;
+    let depth = check_limits_and_depth(input, true)?;
     let source = input.trim();
-    if source.len() <= INLINE_PARSE_MAX && nesting_depth(source) <= INLINE_PARSE_DEPTH {
+    if source.len() <= INLINE_PARSE_MAX && depth <= INLINE_PARSE_DEPTH {
         return parse_nodes_direct(source);
     }
     let owned = source.to_string();
+    worker::parse(move || parse_nodes_direct(&owned))
+}
+
+/// Parses on the deep-stack worker unconditionally: the acceptance and
+/// MathML entry points historically ran on a generous stack, and some
+/// rejected inputs recurse deeply before failing. The worker is
+/// persistent, so this still avoids the old per-call fresh-thread spawn.
+pub(crate) fn parse_nodes_deep(input: &str) -> Result<Vec<model::Node>, ParseError> {
+    check_limits(input, true)?;
+    let owned = input.trim().to_string();
     worker::parse(move || parse_nodes_direct(&owned))
 }
 
@@ -306,9 +339,9 @@ pub(crate) fn parse_nodes_direct(source: &str) -> Result<Vec<model::Node>, Parse
 }
 
 pub fn parse_to_text(input: &str) -> Result<String, ParseError> {
-    check_limits(input, true)?;
+    let depth = check_limits_and_depth(input, true)?;
     let source = input.trim();
-    if source.len() <= INLINE_PARSE_MAX && nesting_depth(source) <= INLINE_PARSE_DEPTH {
+    if source.len() <= INLINE_PARSE_MAX && depth <= INLINE_PARSE_DEPTH {
         return parse_to_text_inner(source);
     }
     let owned = source.to_string();
@@ -323,8 +356,9 @@ fn parse_to_text_inner(source: &str) -> Result<String, ParseError> {
 
 fn parse_value(source: &str) -> Result<parsanol::portable::transform::Value, ParseError> {
     let grammar = grammar()?;
+    let analysis = parser_analysis()?;
     let mut arena = AstArena::for_input(source.len());
-    let mut parser = PortableParser::new(grammar, source, &mut arena);
+    let mut parser = PortableParser::with_analysis(grammar, source, &mut arena, analysis);
     let _ = parser.set_diagnostics_policy(parsanol::portable::DiagnosticsPolicy::Pending);
     let result = parser.parse_with_end_pos().map_err(|error| ParseError {
         message: error.to_string(),
@@ -351,22 +385,10 @@ fn parse_value(source: &str) -> Result<parsanol::portable::transform::Value, Par
 /// whole trimmed input is accepted; a rejection or a short capture is
 /// an error (never a silently partial parse).
 pub fn parse(input: &str) -> Result<(), ParseError> {
-    let source = input.trim().to_string();
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("asciichem-parse".into())
-            .stack_size(PARSE_STACK_BYTES)
-            .spawn_scoped(scope, || parse_inner(&source))
-            .expect("spawn parser thread")
-            .join()
-            .expect("parser thread panicked")
-    })
-}
-
-fn parse_inner(source: &str) -> Result<(), ParseError> {
     // The acceptance probe is parse AND build: a capture tree the
     // builder rejects (the structure reference's dot-components, for
     // one) is a rejection, exactly as the other runtimes' parse entry
-    // points classify it.
-    parse_nodes_direct(source).map(|_| ())
+    // points classify it. `parse_nodes_deep` enforces the resource
+    // limits and reuses the persistent deep-stack worker.
+    parse_nodes_deep(input).map(|_| ())
 }

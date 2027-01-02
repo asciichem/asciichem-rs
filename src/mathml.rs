@@ -10,16 +10,7 @@ use crate::model::{Bond, Node, Reaction};
 /// with the corpus L2 goldens. Constructs outside the model subset
 /// raise `ParseError` with an `unsupported` message.
 pub fn render(input: &str) -> Result<String, crate::ParseError> {
-    let source = input.trim().to_string();
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("asciichem-parse".into())
-            .stack_size(crate::PARSE_STACK_BYTES)
-            .spawn_scoped(scope, || render_inner(&source))
-            .expect("spawn parser thread")
-            .join()
-            .expect("parser thread panicked")
-    })
+    render_formula(&crate::parse_nodes_deep(input)?)
 }
 
 /// Renders presentation MathML for already-built nodes — the
@@ -39,10 +30,6 @@ pub fn render_formula(nodes: &[Node]) -> Result<String, crate::ParseError> {
     }
     math.children.push(Node_::Element(mrow));
     Ok(compact_empty(&math.serialize()))
-}
-
-fn render_inner(source: &str) -> Result<String, crate::ParseError> {
-    render_formula(&crate::parse_nodes(source)?)
 }
 
 enum Node_ {
